@@ -1,5 +1,6 @@
 import BountyWorkspace from "./components/BountyWorkspace.jsx";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import HuntDiagnostics, { readHuntStream } from "./components/HuntDiagnostics.jsx";
 import ScoreGauge from "./components/ScoreGauge.jsx";
 
 const CATEGORY_LABELS = {
@@ -44,10 +45,13 @@ export default function App() {
   const [chat, setChat] = useState(null);
   const [error, setError] = useState("");
 
-  const [hunt, setHunt] = useState({ what: "dentist", city: "charleston", state: "sc", count: 20, engine: "all" });
+  const [hunt, setHunt] = useState({ what: "dentist", city: "charleston", state: "sc", count: 20, engine: "all", boundary: "city", radius: "10" });
   const [huntState, setHuntState] = useState("idle"); // idle | running | done
   const [huntResult, setHuntResult] = useState(null);
   const [huntError, setHuntError] = useState("");
+  const [huntProgress, setHuntProgress] = useState(null);
+  const huntController = useRef(null);
+  const lastSearch = useRef(null);
   const [focused, setFocused] = useState(null); // drill-down lead detail
 
   const [crmAdded, setCrmAdded] = useState(() => {
@@ -145,9 +149,14 @@ export default function App() {
     setTimeout(() => setCrmToast(null), 6000);
   };
 
-  const runHunt = async (e) => {
-    e && e.preventDefault();
+  const runHunt = async (e, settings = hunt) => {
+    e?.preventDefault();
+    huntController.current?.abort();
+    const controller = new AbortController();
+    huntController.current = controller;
+    lastSearch.current = settings;
     setHuntState("running");
+    setHuntProgress(null);
     setHuntError("");
     setHuntResult(null);
     setFocused(null);
@@ -155,15 +164,21 @@ export default function App() {
       const res = await fetch("/api/hunt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ what: hunt.what, city: hunt.city, state: hunt.state, count: hunt.count, workers: 4, engine: hunt.engine }),
+        body: JSON.stringify({ ...settings, stream: true }),
+        signal: controller.signal,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Hunt failed");
+      const data = await readHuntStream(res, progress => {
+        if (huntController.current === controller) setHuntProgress(progress);
+      });
+      if (huntController.current !== controller) return;
       setHuntResult(data);
       setHuntState("done");
     } catch (err) {
-      setHuntError(err.message);
+      if (huntController.current !== controller) return;
+      setHuntError(err.name === "AbortError" ? "Search canceled." : err.message);
       setHuntState("idle");
+    } finally {
+      if (huntController.current === controller) huntController.current = null;
     }
   };
 
@@ -174,7 +189,9 @@ export default function App() {
       finalUrl: l.url,
       url: l.url,
       domain: l.domain,
-      statusCode: l.statusCode ?? 200,
+      statusCode: l.pageReachability?.statusCode ?? null,
+      reachability: l.pageReachability,
+      auditStatus: l.auditStatus,
       title: l.title,
       businessName: l.businessName,
       email: l.email,
@@ -193,7 +210,7 @@ export default function App() {
       whyItScoredHigh: l.uiSummary,
       confidenceScore: 0,
       issuesFoundCount: l.issuesFoundCount,
-      scores: l.scores,
+      scores: l.scores || {},
       rawScore: null,
       weightedScore: null,
       leadBoost: 0,
@@ -208,8 +225,9 @@ export default function App() {
       findings: l.findings,
       checkedAt: l.checkedAt,
     };
-    sessionStorage.setItem(`rankr:detail:${l.domain}`, JSON.stringify(detail));
-    window.open(`${location.origin}${location.pathname}#/audit?domain=${encodeURIComponent(l.domain)}`, "_blank");
+    const detailId = crypto.randomUUID();
+    sessionStorage.setItem(`rankr:lead-detail:${detailId}`, JSON.stringify(detail));
+    window.open(`${location.origin}${location.pathname}#/audit?domain=${encodeURIComponent(l.domain)}&detail=${detailId}`, "_blank");
   };
 
   const refreshAudit = async () => {
@@ -259,6 +277,7 @@ export default function App() {
       setUrl(auditObj.finalUrl || auditObj.inputUrl || "");
       setState("done");
       setError("");
+      if (auditObj.source === "hunt-cache") return;
       fetch("/api/owner", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -300,7 +319,9 @@ export default function App() {
         })
         .catch(() => {});
     };
-    const cached = sessionStorage.getItem(`rankr:detail:${domain}`);
+    const detailId = new URLSearchParams(location.hash.split("?")[1]).get("detail");
+    const cached = sessionStorage.getItem(detailId ? `rankr:lead-detail:${detailId}` : `rankr:detail:${domain}`);
+    if (detailId) sessionStorage.removeItem(`rankr:lead-detail:${detailId}`);
     if (cached) {
       finalize(JSON.parse(cached));
       return;
@@ -414,10 +435,10 @@ export default function App() {
   };
 
   const downloadHuntCSV = () => {
-    const rows = [["score","verdict","company","domain","industry","query","city","email","phone","cms","cmsVersion","hackRisk","issues","top_fixes","pitch_angle","fix_suggestion"]];
+    const rows = [["score","partial_score","verdict","company","domain","industry","query","city","state","postal_code","location_status","location_source","email","phone","cms","cmsVersion","hackRisk","issues","top_fixes","pitch_angle","fix_suggestion"]];
     for (const l of huntResult.leads) {
       rows.push([
-        l.score, l.verdict, l.businessName, l.domain, l.industry, l.query || "", l.city, l.email, l.phone,
+        l.score, l.partialScore, l.verdict, l.businessName, l.domain, l.industry, l.query || "", l.city, l.state, l.location?.address.zip, l.location?.status, l.location?.address.source, l.email, l.phone,
         l.cms || "", l.cmsVersion || "", l.hackRisk && l.hackRisk.level || "",
         l.issuesFoundCount, l.topIssues.join(" | "), l.pitchAngle, l.fixSuggestion,
       ]);
@@ -510,6 +531,10 @@ export default function App() {
             runHunt={runHunt}
             result={huntResult}
             error={huntError}
+            progress={huntProgress}
+            cancel={() => huntController.current?.abort()}
+            retry={() => runHunt(null, lastSearch.current || hunt)}
+            onDiagnostics={() => download("rankr-hunt-diagnostics.json", JSON.stringify(huntResult, null, 2), "application/json")}
             onDetail={loadLeadDetail}
             onExport={downloadHuntCSV}
             pushToCrm={pushToCrm}
@@ -575,7 +600,7 @@ export default function App() {
   );
 }
 
-function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onExport, pushToCrm, pushAllToCrm, crmAdded, crmLoading, bulkCrmLoading, ignoreLead, unignoreLead, ignoredDomains, ignoring }) {
+function HuntPanel({ hunt, setHunt, state, runHunt, result, error, progress, cancel, retry, onDiagnostics, onDetail, onExport, pushToCrm, pushAllToCrm, crmAdded, crmLoading, bulkCrmLoading, ignoreLead, unignoreLead, ignoredDomains, ignoring }) {
   const [previews, setPreviews] = useState({});
 
   const loadPreview = async (l) => {
@@ -617,14 +642,33 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
           <label>State</label>
           <input
             value={hunt.state}
-            maxLength={2}
             onChange={(e) => setHunt({ ...hunt, state: e.target.value.toLowerCase().replace(/"/g, "") })}
-            placeholder="sc, fl, tx…  or blank = all"
+            placeholder="SC"
           />
         </div>
+        <div className="hunt-field">
+          <label htmlFor="hunt-boundary">Search boundary</label>
+          <select id="hunt-boundary" value={hunt.boundary} onChange={event => setHunt({ ...hunt, boundary: event.target.value })}>
+            <option value="city">Exact city only</option><option value="radius">Within a radius</option><option value="state">Entire state</option>
+          </select>
+        </div>
+        {hunt.boundary === "radius" && <>
+          <div className="hunt-field">
+            <label htmlFor="hunt-radius">Radius in miles</label>
+            <input id="hunt-radius" type="number" min="0.1" max="250" step="0.1" list="hunt-radii" value={hunt.radius}
+              onChange={event => setHunt({ ...hunt, radius: event.target.value })} required />
+            <datalist id="hunt-radii">{[5, 10, 25, 50].map(radius => <option value={radius} key={radius} />)}</datalist>
+          </div>
+          {[["centerLatitude", "Center latitude"], ["centerLongitude", "Center longitude"]].map(([key, label]) =>
+            <div className="hunt-field" key={key}>
+              <label htmlFor={key}>{label}</label>
+              <input id={key} type="number" step="any" value={hunt[key] || ""} placeholder="Optional for Charleston, SC"
+                onChange={event => setHunt({ ...hunt, [key]: event.target.value })} />
+            </div>)}
+        </>}
         <div className="hunt-field hunt-count">
-          <label>Sites to test</label>
-          <select value={hunt.count} onChange={(e) => setHunt({ ...hunt, count: Number(e.target.value) })}>
+          <label htmlFor="hunt-count">Candidate processing limit</label>
+          <select id="hunt-count" value={hunt.count} onChange={(e) => setHunt({ ...hunt, count: Number(e.target.value) })}>
             {[8, 20, 50, 100, 200, 500].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </div>
@@ -642,18 +686,13 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
           {state === "running" ? "Hunting the web…" : "🔎 Hunt for leads"}
         </button>
       </form>
-      <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-        Blank field = all {hunt.state === "*" || hunt.state === "" ? "states" : "locations"}. Use commas to list several{" "}
-        (e.g. <code>dentist, plumber, mechanic</code>). <button className="chip chip-btn" onClick={() => setHunt({ ...hunt, state: "*", city: "" })}>🇺🇸 All US states + top cities</button>
-      </p>
-
       <div className="example-chips">
         <span className="muted" style={{ fontSize: 12 }}>Try: </span>
         {EXAMPLE_HUNTS.map((ex) => (
           <button
             key={ex.label}
             className="chip chip-btn"
-            onClick={() => setHunt({ what: ex.what, city: ex.city, state: ex.state, count: 20 })}
+            onClick={() => setHunt({ ...hunt, what: ex.what, city: ex.city, state: ex.state, count: 20, boundary: "city", centerLatitude: "", centerLongitude: "" })}
           >
             {ex.label}
           </button>
@@ -665,8 +704,9 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
           <div className="spinner" />
           <p><strong>Hunting local business leads…</strong></p>
           <p className="muted" style={{ fontSize: 13 }}>
-            Fast multi-engine search in progress &bull; Auditing live sites in parallel &bull; Checking CMS, WordPress, and security exposures…
+            {progress ? `${progress.phase} · ${progress.finished} of ${progress.total}` : "Starting provider discovery…"}
           </p>
+          <button className="btn btn-secondary" onClick={cancel}>Cancel search</button>
         </div>
       )}
 
@@ -678,17 +718,18 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
             <div>
               <h2>“{result.query}”</h2>
               <p className="muted">
-                {result.engine} · {result.searched} found · {result.audited} audited · {result.leads.length} scored
-                {result.probes > 1 && <span> · {result.probes} locations/business types tested</span>}
-                {result.truncated && <span> · capped combos</span>}
-                {result.failed.length > 0 && ` · ${result.failed.length} unreachable`}
+                {result.engine} · {result.searched} discovered · {result.leads.length} verified businesses
+                {result.probes > 1 && <span> · {result.probes} provider query variants</span>}
+                {result.truncated && <span> · processing cap reached</span>}
+                {result.rejected && <span> · {result.rejected.outside} outside area · {result.rejected.unverified} unverified · {result.rejected.conflicting} conflicting</span>}
+                {result.failed.length > 0 && ` · ${result.failed.length} audit failures`}
               </p>
             </div>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <button
                 className="btn btn-crm"
                 onClick={() => pushAllToCrm(result.leads)}
-                disabled={bulkCrmLoading}
+                disabled={bulkCrmLoading || !result.leads.length}
                 style={{ background: "#2563eb", color: "#fff", display: "inline-flex", alignItems: "center", gap: 6 }}
                 title="Save all found leads to your CRM (localhost:5173)"
               >
@@ -706,10 +747,14 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
             </div>
           </div>
 
+          <HuntDiagnostics result={result} onRetry={retry} onExport={onDiagnostics} />
+
           {result.leads.length === 0 && (
             <div className="card empty">
-              <h3>No leads found</h3>
-              <p className="muted">Try a different city/state or bump up the number of sites to test.</p>
+              <h3>No verified leads in this search</h3>
+              <p className="muted">{result.searched
+                ? "Open Needs Verification and candidate outcomes to see which addresses could not be verified."
+                : "Open Search providers to review provider errors and try another available engine."}</p>
             </div>
           )}
 
@@ -717,7 +762,7 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
             ignoredDomains && ignoredDomains[l.domain] ? (
               <div
                 className="card lead-row lead-ignored"
-                key={l.domain}
+                key={l.id || l.domain}
                 style={{
                   opacity: 0.65,
                   background: "#fef2f2",
@@ -740,20 +785,38 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
                 </div>
               </div>
             ) : (
-            <div className="card lead-row" key={l.domain}>
-              <ScoreGauge score={l.score} />
+            <div className="card lead-row" key={l.id || l.domain}>
+              {l.score != null && <ScoreGauge score={l.score} />}
+              {l.partialScore != null && <div className="lead-partial-score">
+                <strong>{l.partialScore}/100</strong><span>Page metadata</span>
+              </div>}
               <div className="lead-row-main">
                 <div className="lead-row-top">
                   <h3>{l.businessName}</h3>
                   <span className="verdict-badge" style={{ background: VERDICT_COLORS[l.verdict] || "#6b7280" }}>
                     {l.verdict}
                   </span>
-                  {l.recommended && <span className="rec-badge rec-yes">Prime lead</span>}
+                  {l.recommended && l.location?.status === "Verified match" && <span className="rec-badge rec-yes">Prime lead</span>}
                 </div>
                 <p className="muted">
                   {l.domain} · {l.industry} {l.city ? `· ${l.city}` : ""} {l.email ? `· ${l.email}` : ""} {l.phone ? `· ${l.phone}` : ""}
                 </p>
-                {l.query && <p className="muted" style={{ fontSize: 12 }}>📍 {l.query}</p>}
+                {l.requestedLocation && <p className="muted">
+                  Requested {[l.requestedLocation.city, l.requestedLocation.state].filter(Boolean).join(", ")}
+                  {l.requestedLocation.mode === "radius" ? ` · ${l.requestedLocation.radius} miles` :
+                    l.requestedLocation.mode === "state" ? " · Entire state" : " · Exact city"}
+                </p>}
+                {l.location && <p className="muted">
+                  {l.location.status} · {l.location.address.street}, {l.city}, {l.state} {l.location.address.zip}
+                  {l.location.distance != null && ` · ${l.location.distance.toFixed(1)} miles`} ·{" "}
+                  <a href={l.location.address.source} target="_blank" rel="noreferrer">Business address source</a>
+                  {" · US Census geocoder"}
+                </p>}
+                {l.emailStatus && <p className="muted">{l.emailStatus}</p>}
+                {l.pageReachability && <p className="muted">
+                  Website · {l.pageReachability.status} · {l.auditStatus} audit
+                  {l.manualReview && " · Manual review required"}
+                </p>}
                 {(l.cms || (l.hackRisk && l.hackRisk.level)) && (
                   <div className="tech-row">
                     {l.cms && <span className={`tech-chip ${l.cms === "wordpress" ? "wp" : ""}`}>CMS {l.cms}{l.cmsVersion ? ` ${l.cmsVersion}` : ""}</span>}
@@ -768,9 +831,9 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
                   <strong>{l.issuesFoundCount} issues:</strong>{" "}
                   {l.topIssues.slice(0, 3).map((t, i) => <span key={i} className="issue">{t}</span>)}
                 </div>
-                <p className="muted" style={{ fontSize: 13 }}><strong>Pitch:</strong> {l.pitchAngle} — {l.fixSuggestion}</p>
+                {l.pitchAngle && <p className="muted" style={{ fontSize: 13 }}><strong>Pitch:</strong> {l.pitchAngle} — {l.fixSuggestion}</p>}
                 <div className="btn-row" style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <button className="btn btn-sm" onClick={() => onDetail(l)}>Open full audit + found owner + draft email</button>
+                  <button className="btn btn-sm" onClick={() => onDetail(l)}>Open website review</button>
                   <button className="btn btn-sm btn-secondary" onClick={() => loadPreview(l)} disabled={previews[l.domain] && previews[l.domain].loading}>
                     {previews[l.domain] && previews[l.domain].loading ? "Rendering desktop + mobile…" : "🖼️ Preview desktop + mobile"}
                   </button>
@@ -920,7 +983,7 @@ function AuditPanel({ url, setUrl, yourName, setYourName, yourPhone, setYourPhon
                 </div>
               ) : null}
               {audit.source === "hunt-cache" && (
-                <p className="muted" style={{ fontSize: 12 }}>Opened instantly from hunt data — owner email is loading in the background.</p>
+                <p className="muted" style={{ fontSize: 12 }}>Opened from geographically verified hunt data.</p>
               )}
               {pushToCrm && (
                 <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -1008,14 +1071,14 @@ function AuditPanel({ url, setUrl, yourName, setYourName, yourPhone, setYourPhon
           <SecurityCard audit={audit} />
           <VerificationCard key={audit.finalUrl || audit.inputUrl} audit={audit} />
 
-          {audit.statusCode === null && (
+          {(audit.statusCode === null || audit.auditStatus === "Failed") && (
             <div className="card empty">
-              <h3>{audit.analysisMode === "http_only" ? "Browser rendering unavailable" : "Site could not be reached"}</h3>
+              <h3>{audit.analysisMode === "http_only" ? "Browser rendering unavailable" : audit.reachability?.status || "Website audit incomplete"}</h3>
               <p className="muted">{audit.recommendationReason}</p>
             </div>
           )}
 
-          {audit.statusCode !== null && (
+          {audit.statusCode !== null && audit.auditStatus !== "Failed" && (
             <>
               <div className="grid-2">
                 <div className="card">

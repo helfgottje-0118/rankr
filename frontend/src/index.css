@@ -289,3 +289,10 @@ a { color: var(--primary); }
   padding: 12px; margin-bottom: 10px;
 }
 .subject { font-weight: 600; color: var(--primary-dark); margin-bottom: 6px; }
+.hunt-diagnostics p { margin: .5rem 0; }
+.hunt-diagnostics details { margin-top: .75rem; }
+.hunt-diagnostics summary { cursor: pointer; font-weight: 600; }
+.hunt-diagnostics ul { max-height: 16rem; overflow: auto; overflow-wrap: anywhere; }
+.lead-partial-score { min-width: 6rem; text-align: center; }
+.lead-partial-score strong, .lead-partial-score span { display: block; }
+.lead-partial-score span { color: var(--muted); font-size: .75rem; }

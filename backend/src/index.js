@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import express from "express";
+import { scopeFor, stateName } from "./geography.js";
+import { discoverLeads } from "./hunt.js";
 import { bountyRouter } from "./bounty.js";
 import cors from "cors";
 import { fileURLToPath } from "url";
@@ -125,19 +127,7 @@ function stripScreens(audit) {
   return { ...audit, desktopScreenshotB64: "", mobileScreenshotB64: "" };
 }
 
-async function runPool(items, limit, worker) {
-  const results = new Array(items.length);
-  let idx = 0;
-  const run = async () => {
-    while (true) {
-      const i = idx++;
-      if (i >= items.length) return;
-      results[i] = await worker(items[i], i);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
-  return results;
-}
+
 
 app.post("/api/search", async (req, res) => {
   const { query } = req.body || {};
@@ -153,28 +143,6 @@ app.post("/api/search", async (req, res) => {
 
 const DEFAULT_WHATS = ["dentist", "mechanic auto repair", "plumber", "roofing company", "hair salon", "law firm", "pest control", "hvac company", "electrician", "landscaping company", "realtor", "auto body shop"];
 
-const DEFAULT_CITIES = [
-  "new york", "los angeles", "chicago", "houston", "phoenix", "philadelphia", "san antonio", "san diego",
-  "dallas", "san jose", "austin", "jacksonville", "fort worth", "columbus", "charlotte", "indianapolis",
-  "san francisco", "seattle", "denver", "washington", "boston", "nashville", "oklahoma city", "el paso",
-  "las vegas", "detroit", "portland", "memphis", "louisville", "baltimore", "milwaukee", "albuquerque",
-  "tucson", "fresno", "sacramento", "kansas city", "mesa", "atlanta", "colorado springs", "raleigh",
-  "omaha", "miami", "long beach", "virginia beach", "oakland", "minneapolis", "tampa", "arlington",
-  "new orleans", "wichita", "cleveland", "bakersfield", "aurora", "anaheim", "honolulu", "santa ana",
-  "riverside", "corpus christi", "lexington", "stockton", "henderson", "saint paul", "cincinnati",
-  "st. louis", "pittsburgh", "greensboro", "anchorage", "lincoln", "plano", "orlando", "irvine",
-  "newark", "durham", "chula vista", "toledo", "fort wayne", "st. petersburg", "laredo", "jersey city",
-  "chandler", "madison", "buffalo", "lubbock", "scottsdale", "reno", "glendale", "gilbert",
-  "winston-salem", "north las vegas", "norfolk", "chesapeake", "garland", "irving", "hialeah", "fremont",
-  "boise", "richmond", "baton rouge", "spokane", "des moines",
-];
-
-const DEFAULT_STATES = [
-  "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi", "id", "il", "in", "ia", "ks", "ky",
-  "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd",
-  "oh", "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy",
-];
-
 function splitList(v, fallback) {
   if (v === undefined || v === null || String(v).trim() === "" || String(v).trim() === "*") {
     return fallback;
@@ -185,7 +153,7 @@ function splitList(v, fallback) {
 const WHAT_SYNONYMS = {
   hair: ["hair salon", "hair stylist", "hairstylist", "beauty salon"],
   "hair salon": ["hair salon", "hair stylist", "hairstylist", "beauty salon"],
-  dentist: ["dentist", "dentistry", "dental clinic", "dental care", "orthodontist"],
+  dentist: ["dentist", "dental practice", "general dentistry", "family dentist", "cosmetic dentistry", "dental office"],
   mechanic: ["mechanic", "auto repair", "car repair shop", "auto mechanic"],
   "mechanic auto repair": ["auto repair", "mechanic", "car repair shop", "auto mechanic"],
   plumber: ["plumber", "plumbing", "plumbers", "emergency plumber"],
@@ -203,162 +171,84 @@ const WHAT_SYNONYMS = {
 };
 
 function queryVariants(what, city, state) {
-  const loc = city && state && state !== "*" ? `"${city}, ${state}"` : city ? `"${city}"` : "";
-  const key = String(what).trim().toLowerCase();
-  const seeds = WHAT_SYNONYMS[key] ? WHAT_SYNONYMS[key].slice(0, 6) : [what, `${what}s`];
-  const out = [];
-  for (const seed of seeds) {
-    if (loc) {
-      out.push(`${seed} in ${loc}`);
-      out.push(`${seed} ${loc}`);
-    } else {
-      out.push(seed);
-    }
-  }
-  return [...new Set(out)].slice(0, 10);
+  const key = what.trim().toLowerCase();
+  const seeds = WHAT_SYNONYMS[key]?.slice(0, 6) || [what, `${what}s`];
+  return [...new Set(seeds.map((term, index) =>
+    [term, city, index % 2 ? stateName(state) : state].filter(Boolean).join(" ")))];
 }
 
 app.post("/api/hunt", async (req, res) => {
-  const { query, what, city, state, count = 8, workers = 3, engine = "all" } = req.body || {};
-  const maxCombos = 24;
+  const { query, what, city, state, count = 8, engine = "all" } = req.body || {};
+  const scopeInput = req.body || {};
+  const whats = splitList(what || query, DEFAULT_WHATS);
+  const cities = scopeInput.boundary === "state" ? [""] : splitList(city, []);
+  const states = splitList(state, []);
+  let scopes;
   try {
-    let combos;
-    if (query && String(query).trim() && !what && !city && !state) {
-      combos = [{ query: String(query).trim(), what: "", city: "", state: "" }];
-    } else {
-      const whats = splitList(what, DEFAULT_WHATS);
-      const cities = splitList(city, DEFAULT_CITIES);
-      const states = splitList(state, DEFAULT_STATES);
-      const seen = new Set();
-      combos = [];
-      for (const w of whats) {
-        for (const c of cities) {
-          for (const s of states) {
-            const loc = c && s && s !== "*" ? `"${c}, ${s}"` : c ? `"${c}"` : "";
-            const q = loc ? `${w} in ${loc}` : w;
-            const key = q.toLowerCase();
-            if (seen.has(key)) continue;
-            seen.add(key);
-            combos.push({ query: q, what: w, city: c, state: s });
-            if (combos.length >= maxCombos) break;
-          }
-          if (combos.length >= maxCombos) break;
-        }
-        if (combos.length >= maxCombos) break;
-      }
+    if (!cities.length || !states.length) throw new Error("Choose a city and state, or select Entire state.");
+    if (scopeInput.boundary === "radius" && (cities.length !== 1 || states.length !== 1)) {
+      throw new Error("Radius searches require one city and state.");
     }
-
-  if (!combos.length) return res.status(400).json({ error: "A search query is required." });
-
-  const targetAudits = Math.max(4, Math.min(Number(count) || 20, 150));
-  const perCombo = Math.max(10, Math.min(60, Math.ceil((targetAudits * 1.5) / Math.max(1, combos.length))));
-
-  const globalHosts = new Set();
-  const tasks = [];
-  let searched = 0;
-  const comboStats = [];
-  const searchErrors = [];
-
-  const searchJobs = [];
-  if (combos.length === 1) {
-    const variants = queryVariants(combos[0].what, combos[0].city, combos[0].state).slice(0, 8);
-    for (const v of variants) {
-      searchJobs.push({ variant: v, ...combos[0] });
-    }
-  } else {
-    for (const cb of combos) {
-      searchJobs.push({ variant: cb.query, ...cb });
-    }
+    scopes = cities.flatMap(cityName => states.map(stateCode => scopeFor({
+      ...scopeInput, city: cityName, state: stateCode,
+    })));
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
   }
 
-  await runPool(searchJobs, 6, async (job) => {
-    if (tasks.length >= targetAudits * 1.5) return;
-    let results = [];
-    try {
-      const search = await searchWeb(job.variant, {
-        limit: perCombo,
-        engines: [engine],
-        strict: false,
-        fast: true,
-      });
-      results = search.results || [];
-      if (search.errors && search.errors.length) searchErrors.push({ query: job.variant, errors: search.errors });
-    } catch (e) {
-      searchErrors.push({ query: job.variant, errors: [String(e.message || e).slice(0, 120)] });
-    }
-    searched += results.length;
-    let foundThis = 0;
-    for (const r of results) {
-      let host;
-      try { host = new URL(r.url).hostname.replace(/^www\./, ""); } catch { continue; }
-      if (globalHosts.has(host)) continue;
-      globalHosts.add(host);
-      tasks.push({ url: r.url, snippet: r.snippet || "", title: r.title || "", ...job });
-      foundThis++;
-      if (tasks.length >= targetAudits * 1.5) break;
-    }
-    comboStats.push({ query: job.query || job.variant, what: job.what, city: job.city, state: job.state, found: foundThis, audited: foundThis });
-  });
-
-  const tasksToAudit = tasks.slice(0, targetAudits);
-  const poolWorkers = Math.min(10, Math.max(6, tasksToAudit.length));
-  const audits = await runPool(tasksToAudit, poolWorkers, async (t) => {
-    const audit = await auditWebsite(t.url, { timeoutMs: 5000, captureScreens: false });
-    return { ...stripScreens(audit), snippet: t.snippet, searchTitle: t.title, query: t.query, what: t.what, city: t.city, state: t.state };
-  });
-
-    const leads = audits
-      .filter((a) => a.statusCode !== null && a.statusCode < 500)
-      .map((a) => ({
-        id: a.finalUrl,
-        domain: a.domain,
-        url: a.finalUrl,
-        businessName: a.businessName,
-        title: a.title,
-        industry: a.industryGuess,
-        city: a.cityGuess,
-        email: a.email,
-        phone: a.phone,
-        hasContactPage: a.hasContactPage,
-        hasContactForm: a.hasContactForm,
-        popupDetected: a.popupDetected,
-        recommended: a.recommended,
-        score: a.score,
-        verdict: a.verdict,
-        statusCode: a.statusCode,
-        siteSecurity: a.siteSecurity,
-        cms: a.cms || "",
-        cmsVersion: a.cmsVersion || "",
-        hackRisk: a.hackRisk || { level: "n/a", factors: [], cms: "", cmsVersion: "" },
-        scores: a.scores,
-        issuesFoundCount: a.issuesFoundCount,
-        topIssues: [...a.findings].sort((x, y) => y.points - x.points).slice(0, 4).map((f) => f.message),
-        findings: a.findings.map((f) => ({ category: f.category, points: f.points, message: f.message })),
-        uiSummary: a.uiSummary,
-        pitchAngle: a.pitchAngle,
-        fixSuggestion: a.fixSuggestion,
-        recommendationReason: a.recommendationReason,
-        query: a.what ? `${a.what} · ${a.city}${a.state ? ", " + a.state : ""}` : a.query || "",
-        checkedAt: a.checkedAt,
-      }))
-      .sort((x, y) => (x.score === null ? 1 : y.score === null ? -1 : x.score - y.score));
-
-    const truncated = combos.length >= maxCombos;
-    res.json({
-      query: combos.length === 1 ? combos[0].query : `${combos.length} locations & business types`,
-      combos: comboStats,
-      probes: combos.length,
-      truncated,
-      engine: engine,
-      searched,
-      audited: audits.length,
-      leads,
-      failed: audits.filter((a) => a.statusCode === null || a.statusCode >= 500).map((a) => ({ url: a.url, reason: (a.recommendationReason || "").slice(0, 120) })),
-      searchErrors,
+  const supportedEngines = ["all", "auto", "bing", "duckduckgo", "google", "brave"];
+  if (!supportedEngines.includes(engine)) return res.status(400).json({ error: "Choose a supported search engine." });
+  const controller = new AbortController();
+  res.on("close", () => controller.abort());
+  const stream = req.body?.stream === true;
+  if (stream) {
+    res.type("application/x-ndjson");
+    res.set("Cache-Control", "no-store");
+    res.flushHeaders();
+  }
+  const event = message => {
+    if (stream && !res.destroyed) res.write(`${JSON.stringify(message)}\n`);
+  };
+  try {
+    const maxJobs = 24;
+    const combos = [...new Map(whats.flatMap(term => scopes.map(scope => {
+      const location = [scope.city, scope.state].filter(Boolean).join(", ");
+      const query = `${term} in "${location}"`;
+      return [query.toLowerCase(), { query, what: term, scope }];
+    }))).values()];
+    const countLimit = Math.max(1, Math.min(Math.floor(Number(count) || 20), 500));
+    const jobs = combos.flatMap(combo => queryVariants(combo.what, combo.scope.city, combo.scope.state)
+      .slice(0, combos.length > 4 ? 1 : 6).map(variant => ({ ...combo, variant })));
+    const limitedJobs = jobs.slice(0, maxJobs);
+    const perProvider = Math.max(10, Math.min(60, Math.ceil(countLimit / limitedJobs.length)));
+    const result = await discoverLeads(limitedJobs, {
+      search: variant => searchWeb(variant, { limit: perProvider, engines: [engine], strict: false }),
+      count: countLimit,
+      signal: controller.signal,
+      progress: progress => event({ progress }),
     });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    if (controller.signal.aborted) return;
+    const { categories, ...details } = result;
+    const payload = {
+      query: combos.length === 1 ? combos[0].query : `${combos.length} locations & business types`,
+      scopes, probes: limitedJobs.length, truncated: jobs.length > maxJobs || categories.pending > 0,
+      engine, searched: categories.discovered, verified: categories.verified,
+      rejected: { outside: categories.outside, conflicting: categories.conflicting, unverified: categories.unverified },
+      audited: categories.completed + categories.partial + categories.failed,
+      failed: details.leads.filter(lead => lead.auditStatus === "Failed"),
+      categories, ...details,
+    };
+    if (stream) {
+      event({ result: payload });
+      res.end();
+    } else res.json(payload);
+  } catch (error) {
+    console.error("Rankr hunt failed", { name: error.name, code: error.code });
+    if (res.destroyed) return;
+    if (stream) {
+      event({ error: "Hunt failed internally. Check the backend log." });
+      res.end();
+    } else res.status(500).json({ error: "Hunt failed internally. Check the backend log." });
   }
 });
 
@@ -385,7 +275,10 @@ app.post("/api/crm/push", async (req, res) => {
       website: lead.url,
       phone: lead.phone || "",
       email: lead.email || "",
-      address: lead.city ? `${lead.city}${lead.state ? ', ' + lead.state : ''}` : "",
+      address: lead.location?.status === "Verified match"
+        ? [lead.location.address.street, lead.location.address.city,
+          [lead.location.address.state, lead.location.address.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ")
+        : lead.city && !lead.requestedLocation ? `${lead.city}${lead.state ? ', ' + lead.state : ''}` : "",
       notes: [
         `Rankr Lead Score: ${lead.score !== null ? lead.score : 'N/A'}/100 (${lead.verdict || ''})`,
         lead.cms ? `CMS: ${lead.cms.toUpperCase()} ${lead.cmsVersion || ''}` : '',

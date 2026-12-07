@@ -62,7 +62,7 @@ function decodeSearchUrl(href) {
   return out;
 }
 
-async function duckDuckGo(query, strict = true) {
+async function duckDuckGo(query, strict = true, report = () => {}) {
   const results = [];
   for (const s of [0]) {
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&s=${s}`;
@@ -75,9 +75,9 @@ async function duckDuckGo(query, strict = true) {
         },
         signal: AbortSignal.timeout(2500),
       });
-      if (!res.ok) break;
+      if (res.status !== 200) { report(`HTTP ${res.status}`); break; }
       html = await res.text();
-    } catch { break; }
+    } catch (error) { report(error.cause?.code || error.name); break; }
     const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     let m;
     let fromPage = [];
@@ -87,7 +87,7 @@ async function duckDuckGo(query, strict = true) {
         try {
           const raw = /^https?:/.test(href) ? href : `https:${href}`;
           const u = new URL(raw);
-          href = decodeURIComponent(u.searchParams.get("uddg") || href);
+          href = u.searchParams.get("uddg") || href;
         } catch {
           href = "";
         }
@@ -107,7 +107,7 @@ async function duckDuckGo(query, strict = true) {
   return uniqueResults(results, 90);
 }
 
-async function bing(query, strict = true, pages = 3) {
+async function bing(query, strict = true, pages = 3, report = () => {}) {
   const results = [];
   const pageOffsets = [1, 21, 41, 61].slice(0, Math.max(1, pages));
   await Promise.all(
@@ -123,9 +123,9 @@ async function bing(query, strict = true, pages = 3) {
           },
           signal: AbortSignal.timeout(3500),
         });
-        if (!res.ok) return;
+        if (res.status !== 200) { report(`HTTP ${res.status}`); return; }
         html = await res.text();
-      } catch { return; }
+      } catch (error) { report(error.cause?.code || error.name); return; }
       const liRe = /<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a><\/h2>([\s\S]*?)<\/li>/gi;
       let m;
       while ((m = liRe.exec(html)) !== null) {
@@ -140,7 +140,7 @@ async function bing(query, strict = true, pages = 3) {
   return uniqueResults(results, 80);
 }
 
-async function brave(query, strict = true) {
+async function brave(query, strict = true, report = () => {}) {
   const url = `https://search.brave.com/search?q=${encodeURIComponent(query)}&source=web`;
   let html = "";
   try {
@@ -152,9 +152,9 @@ async function brave(query, strict = true) {
       },
       signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) return [];
+    if (res.status !== 200) { report(`HTTP ${res.status}`); return []; }
     html = await res.text();
-  } catch { return []; }
+  } catch (error) { report(error.cause?.code || error.name); return []; }
   const snippetRe = /<div class="snippet[^"]*"[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)<\/div>/gi;
   const results = [];
   let m;
@@ -167,7 +167,7 @@ async function brave(query, strict = true) {
   return uniqueResults(results, 28);
 }
 
-async function google(query, strict = true) {
+async function google(query, strict = true, report = () => {}) {
   const url = `https://www.google.com/search?q=${encodeURIComponent(query)}&num=15`;
   let html = "";
   try {
@@ -179,15 +179,16 @@ async function google(query, strict = true) {
       },
       signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) return [];
+    if (res.status !== 200) { report(`HTTP ${res.status}`); return []; }
     html = await res.text();
-  } catch { return []; }
+  } catch (error) { report(error.cause?.code || error.name); return []; }
   const urlRe = /\/url\?q=([^&"]+)/g;
   const titleRe = /jsname="UWckNb"[^>]*>([\s\S]*?)<\/a>/g;
   const urls = [];
   let m;
   while ((m = urlRe.exec(html)) !== null && urls.length < 15) {
-    const href = m[1].replace(/&amp;/g, "&");
+    let href = m[1].replace(/&amp;/g, "&");
+    try { if (!/^https?:/i.test(href)) href = decodeURIComponent(href); } catch { continue; }
     if (isUsable(href, strict)) urls.push(href);
   }
   const titles = [];
@@ -279,55 +280,28 @@ export async function searchWeb(query, options = {}) {
     engines = ["bing", "duckduckgo", "google", "brave"];
   }
 
-  const results = [];
-  const used = [];
-
-  // Bing is blazing fast (200-300ms) and reliable
-  if (engines.includes("bing")) {
-    try {
-      const pages = limit > 30 ? 4 : limit > 15 ? 3 : 2;
-      const bRes = await bing(query, strict, pages);
-      if (Array.isArray(bRes) && bRes.length) {
-        used.push("bing");
-        results.push(...bRes);
-      }
-    } catch {}
-  }
-
-  // If we already have enough results from Bing, return immediately!
-  if (results.length >= limit) {
-    return {
-      engine: used.join(" + ") || "bing",
-      query,
-      results: uniqueResults(results, limit),
-      errors: [],
-    };
-  }
-
-  // Otherwise, query remaining engines with fast fetch
-  const map = { duckduckgo: duckDuckGo, brave, google };
-  const others = engines.filter((e) => e !== "bing" && map[e]);
-
-  if (others.length) {
-    const settled = await Promise.allSettled(
-      others.map(async (e) => {
-        let list = [];
-        try { list = await map[e](query, strict); } catch {}
-        return { e, list };
-      })
-    );
-    for (const s of settled) {
-      if (s.status === "fulfilled" && Array.isArray(s.value.list) && s.value.list.length) {
-        used.push(s.value.e);
-        results.push(...s.value.list);
-      }
-    }
-  }
-
+  const providers = { bing: (q, strict, report) => bing(q, strict, limit > 30 ? 2 : 1, report),
+    duckduckgo: duckDuckGo, brave, google };
+  const selected = [...new Set(engines)].filter(engine => Object.hasOwn(providers, engine));
+  const settled = await Promise.all(selected.map(async engine => {
+    const messages = [];
+    const report = message => messages.push(message);
+    let results = [];
+    try { results = await providers[engine](query, strict, report); }
+    catch (error) { report(error.cause?.code || error.name); }
+    return { engine, results: results.slice(0, limit), messages: [...new Set(messages)] };
+  }));
+  const candidates = settled.flatMap(item => item.results.map(result => ({ ...result, provider: item.engine })));
   return {
-    engine: used.join(" + ") || "web",
+    engine: settled.filter(item => item.results.length).map(item => item.engine).join(" + ") || selected.join(" + "),
     query,
-    results: uniqueResults(results, limit),
-    errors: [],
+    results: uniqueResults(candidates, limit),
+    candidates,
+    providers: settled.map(({ engine, results, messages }) => ({
+      engine, returned: results.length, errors: messages,
+      status: results.length ? (messages.length ? "Partial results" : "Results returned") :
+        messages.length ? "Provider request failed" : "No usable results or parser mismatch",
+    })),
+    errors: settled.flatMap(item => item.messages.map(message => `${item.engine}: ${message}`)),
   };
 }

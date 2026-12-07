@@ -12,20 +12,20 @@ you — and Rankr finds them, proves it, and writes the email.
 
 ## Quick start
 
-If you already have a Rankr checkout, open Terminal in it and switch to V4.
+If you already have a Rankr checkout, open Terminal in it and switch to `main`.
 
 ```sh
-git fetch origin && git switch feature/rankr-vulnerability-lab-v4
+git switch main && git pull --ff-only origin main
 ```
 
 For a fresh checkout, use this block instead.
 
 ```sh
-git clone --branch feature/rankr-vulnerability-lab-v4 https://github.com/helfgottje-0118/rankr.git rankr-v4 &&
-  cd rankr-v4
+git clone https://github.com/helfgottje-0118/rankr.git &&
+  cd rankr
 ```
 
-Run this block from the V4 checkout. It installs dependencies, builds the
+Run this block from the Rankr checkout. It installs dependencies, builds the
 frontend, and starts a single server on port 3002.
 
 ```sh
@@ -325,3 +325,7 @@ From the repository root, run `cd backend && node --test test/investigation.mjs`
 The latest V4 checkpoint passed the frontend build and 13 of 14 backend tests. Chromium startup was blocked by the development sandbox. The negative control passed on host PHP 8.4.8. The PHP 8.5.13 Docker run remains unverified.
 
 Automatic advisory retrieval, broader curated coverage, and dashboard-managed Docker execution remain open. See the [deployment and coverage notes](BOUNTY.md) for details.
+
+## Geographic lead validation
+
+See [search boundaries, evidence, and diagnostics](GEOGRAPHY.md) for strict location verification and partial website audits in Find leads.

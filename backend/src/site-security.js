@@ -1,6 +1,23 @@
 const supportYears = { "8.2": [2024, 2026], "8.3": [2025, 2027], "8.4": [2026, 2028], "8.5": [2027, 2029], "8.6": [2028, 2030] };
 const references = ["https://www.php.net/supported-versions.php", "https://www.php.net/ChangeLog-8.php"];
 
+export function generatorFromHtml(html) {
+  for (const tag of html.slice(0, 4000).match(/<meta\s[^>]*>/gi) || []) {
+    if (/\bname\s*=\s*["']generator["']/i.test(tag)) {
+      return tag.match(/\bcontent\s*=\s*(["'])(.*?)\1/i)?.[2] || "";
+    }
+  }
+  return "";
+}
+
+export function cmsFromGenerator(generator) {
+  const match = /^(wordpress|drupal|joomla|shopify)!?\b/i.exec(generator.trim());
+  return {
+    cms: match?.[1].toLowerCase() || "",
+    cmsVersion: /^(?:wordpress|drupal|joomla!?)\s+(\d+(?:\.\d+)*)/i.exec(generator.trim())?.[1] || "",
+  };
+}
+
 export function siteSecurity({ headers = {}, cms = "", cmsVersion = "", wp = {}, observed, conflict, year = new Date().getUTCFullYear() }) {
   const evidence = [];
   const banner = headers["x-powered-by"] || "";
