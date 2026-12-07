@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import Marketplace, { Laboratory } from "./Marketplace.jsx";
 import "./bounty.css";
 
 const policyFields = [
@@ -67,6 +68,20 @@ export default function BountyWorkspace() {
     try { await action(); } catch (err) { setError(err.message); } finally { setBusy(false); }
   }
 
+  function mutate(path, payload, onResult) {
+    run(async () => {
+      const response = await request(path, typeof payload === "function" ? await payload() : payload);
+      const result = await response.json();
+      await refresh();
+      onResult?.(result);
+    });
+  }
+
+  function editPolicy(item) {
+    setProgram({ ...item, ...Object.fromEntries(["inScope", "outOfScope", "eligible", "excluded"]
+      .map(key => [key, item[key].join("\n")])) });
+  }
+
   async function download(id, format) {
     const blob = await (await request(`/findings/${id}/report/${format}`)).blob();
     const url = URL.createObjectURL(blob);
@@ -90,6 +105,10 @@ export default function BountyWorkspace() {
         <button onClick={() => run(refresh)}>Refresh</button>
         <button onClick={() => { setToken(""); setData(null); setProgram({}); setFinding(newFinding); setCve(""); setLookup(null); }}>Lock workspace</button>
       </div>
+      <Marketplace data={data} mutate={mutate} selectPolicy={item => {
+        editPolicy(item);
+        document.getElementById("workspace-programs")?.scrollIntoView();
+      }} />
       <section>
         <h2>Research statistics</h2>
         <p>{records.length} findings · {records.filter(item => item.status === "Confirmed").length} confirmed · {records.filter(item => item.status === "Potential").length} potential · {records.filter(item => item.status === "False positive").length} false positives</p>
@@ -97,11 +116,9 @@ export default function BountyWorkspace() {
         <p>Actual payments recorded · {records.filter(item => item.payment).length}</p>
         <ul>{records.filter(item => item.payment).map(item => <li key={item.id}>{item.payment.currency} {item.payment.amount} · {item.title}</li>)}</ul>
       </section>
-      <section>
+      <section id="workspace-programs">
         <h2>Programs and scope</h2>
-        <ul>{data.programs.map(item => <li key={item.id}><button onClick={() => setProgram({
-          ...item, ...Object.fromEntries(["inScope", "outOfScope", "eligible", "excluded"].map(key => [key, item[key].join("\n")])),
-        })}>{item.name}</button> · {item.inScope.length} recorded in-scope origins · {item.reviewed ? "Reviewed" : "Review required"}</li>)}</ul>
+        <ul>{data.programs.map(item => <li key={item.id}><button onClick={() => editPolicy(item)}>{item.name}</button> · {item.inScope.length} recorded in-scope origins · {item.reviewed ? "Reviewed" : "Review required"}</li>)}</ul>
         <details open={program.id ? true : undefined}>
           <summary>{program.id ? "Edit program" : "Add program"}</summary>
           <form onSubmit={event => { event.preventDefault(); run(async () => {
@@ -132,11 +149,6 @@ export default function BountyWorkspace() {
           : lookup.retrievedAt ? `${lookup.cve} is absent from the synchronized catalog.` : "Synchronize the catalog to check membership."}</p>}
       </section>
       <section>
-        <h2>Vulnerability Laboratory</h2>
-        <p>CVE-2007-3205 · PHP 8.5.13 secure negative control</p>
-        <p>The offline fixture checks that PHP requires an explicit result array and keeps synthetic parser output in that array. Run it locally from the repository's lab/php-negative-control directory. Results apply to the fixture runtime only.</p>
-      </section>
-      <section>
         <h2>Findings and evidence</h2>
         {data.programs.length > 0 && <details open={finding.id ? true : undefined}>
           <summary>{finding.id ? "Revise finding" : "Record finding"}</summary>
@@ -156,9 +168,11 @@ export default function BountyWorkspace() {
             <div className="bounty-actions"><button>Save finding</button><button type="button" onClick={() => setFinding(newFinding)}>Clear form</button></div>
           </form>
         </details>}
-        {records.map(item => <details key={item.id}>
+        {records.map(item => <details key={item.id} id={`finding-${item.id}`}>
           <summary>{item.title} · {item.status} · {item.severity}</summary>
           <p>{item.asset} · {item.eligibility} · {item.reportState}</p>
+          {item.marketplaceReview && <p>Marketplace review · {item.marketplaceReview}</p>}
+          {item.cve === "CVE-2007-3205" && <details><summary>Open isolated laboratory fixture</summary><Laboratory /></details>}
           <dl>{findingFields.filter(([key]) => item[key]).map(([key, label]) =>
             <React.Fragment key={key}><dt>{label}</dt><dd>{item[key]}</dd></React.Fragment>)}</dl>
           {item.investigation && <div>
@@ -202,23 +216,23 @@ export default function BountyWorkspace() {
               await request(`/findings/${item.id}/status`, { status }); await refresh();
             })}>Mark {status.toLowerCase()}</button>)}
           </div>
-          {item.reportState === "Accepted" && <form key={item.payment?.recordedAt || "payment"} onSubmit={event => {
+          {item.reportState === "Accepted" && ["award", "payment"].map(key => <form key={`${key}-${item[key]?.recordedAt || ""}`} onSubmit={event => {
             event.preventDefault();
-            const body = Object.fromEntries(new FormData(event.currentTarget));
-            run(async () => { await request(`/findings/${item.id}/payment`, body); await refresh(); });
+            mutate(`/findings/${item.id}/${key}`, Object.fromEntries(new FormData(event.currentTarget)));
           }}>
-            <label>Actual amount<input name="amount" inputMode="decimal" defaultValue={item.payment?.amount} required /></label>
-            <label>Currency code<input name="currency" maxLength={3} defaultValue={item.payment?.currency} required /></label>
-            <label>Payment reference<input name="reference" defaultValue={item.payment?.reference} required /></label>
-            <button>Record payment</button>
-          </form>}
+            <label>{key === "award" ? "Confirmed award" : "Actual payment"}<input name="amount" inputMode="decimal" defaultValue={item[key]?.amount} required /></label>
+            <label>Currency code<input name="currency" maxLength={3} defaultValue={item[key]?.currency} required /></label>
+            <label>Reference<input name="reference" defaultValue={item[key]?.reference} required /></label>
+            <label>Transaction date<input type="date" name="date" defaultValue={(item[key]?.date || item[key]?.recordedAt)?.slice(0, 10)} required /></label>
+            <button>Record {key}</button>
+          </form>)}
         </details>)}
       </section>
       <section>
         <h2>Change history</h2>
         <ol>{data.events.slice(-30).reverse().map(event => <li key={`${event.at}-${event.id}-${event.action}`}>
           {new Date(event.at).toLocaleString()} · {event.action}
-          {event.details && <details><summary>Previous program policy</summary>
+          {event.details?.inScope && <details><summary>Previous program policy</summary>
             <p>{event.details.name} · {event.details.source}</p>
             <p>In scope · {event.details.inScope.join(", ") || "Unrecorded"}</p>
             <p>Out of scope · {event.details.outOfScope.join(", ") || "Unrecorded"}</p>

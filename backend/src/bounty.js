@@ -3,12 +3,13 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import express from "express";
 import { fetchKev } from "./kev.js";
+import { sources, mergeSnapshots, reviewMarketplaceFinding, snapshot, stale, discoverHackerOne } from "./marketplace.js";
 import { investigate } from "./investigation.js";
 
 const statuses = ["Confirmed", "Likely affected", "Potential", "Informational", "Security hardening",
   "False positive", "Not applicable", "Unable to verify", "Not tested"];
 const severities = ["Unrated", "Info", "Low", "Medium", "High", "Critical"];
-const platforms = ["HackerOne", "Bugcrowd", "Intigriti", "YesWeHack", "Apple Security Bounty", "Independent"];
+const platforms = Object.keys(sources);
 const reportStates = ["Draft", "Approved", "Submitted", "Accepted", "Rejected", "Duplicate"];
 const cvePattern = /^CVE-\d{4}-\d{4,}$/;
 
@@ -150,6 +151,10 @@ export function bountyRouter({ token, directory }) {
       [key]: exists ? current.map(record => record.id === item.id ? item : record) : [...current, item],
       events: [...state.events, { action, id: item.id, at: new Date().toISOString(), details }],
     };
+    persist(next);
+  }
+
+  function persist(next) {
     const data = JSON.stringify(next);
     if (Buffer.byteLength(data) > 16 * 1024 * 1024) invalid("Workspace storage limit reached.");
     const temp = join(directory, `workspace-${randomUUID()}.tmp`);
@@ -184,10 +189,91 @@ export function bountyRouter({ token, directory }) {
       (other.createdAt < finding.createdAt || (other.createdAt === finding.createdAt &&
         state.findings.indexOf(other) < state.findings.indexOf(finding)))));
 
+  const marketplacePrograms = () => state.marketplace?.programs || [];
+  const importPrograms = (input, source) => {
+    const merged = mergeSnapshots(marketplacePrograms(), input, source === "Reviewed snapshot");
+    const programs = merged.programs.map(item => {
+      const old = marketplacePrograms().find(program => program.id === item.id);
+      if (item.importSource) return item;
+      if (old?.verifiedAt === item.verifiedAt && old.importSource === source) return old;
+      return { ...item, importSource: source };
+    });
+    persist({ ...state, marketplace: {
+      ...state.marketplace, programs,
+      notices: [...(state.marketplace?.notices || []), ...merged.notices].slice(-250),
+    } });
+    return { imported: input.length, updates: merged.notices.length };
+  };
+
+  router.post("/marketplace/import", (req, res) => {
+    res.json(importPrograms(req.body?.programs, "Reviewed snapshot"));
+  });
+
+  let discovering = false;
+  let lastDiscovery = 0;
+  router.post("/marketplace/sync", async (_req, res, next) => {
+    const { RANKR_MARKETPLACE_FEED: feed, RANKR_H1_USER: username, RANKR_H1_TOKEN: secret } = process.env;
+    if (!feed && !(username && secret)) return next(Object.assign(new Error("Configure a reviewed feed or HackerOne credentials."), { status: 400 }));
+    if (discovering || Date.now() - lastDiscovery < 60000) return next(Object.assign(new Error("Wait one minute between sync attempts."), { status: 400 }));
+    discovering = true;
+    lastDiscovery = Date.now();
+    try {
+      const summary = {};
+      if (feed) {
+        const raw = readFileSync(feed, "utf8");
+        if (Buffer.byteLength(raw) > 4 * 1024 * 1024) invalid("Reviewed feed exceeds 4 MiB.");
+        summary.feed = importPrograms(JSON.parse(raw), "Reviewed snapshot");
+      }
+      if (username && secret) {
+        const records = await discoverHackerOne(username, secret);
+        const protectedIds = new Set(marketplacePrograms()
+          .filter(item => item.importSource !== "HackerOne API").map(item => item.id));
+        summary.hackerOne = importPrograms(records.filter(item => !protectedIds.has(snapshot(item).id)), "HackerOne API");
+      }
+      res.json(summary);
+    } catch (error) {
+      next(error.status ? error : Object.assign(new Error("Program sync failed. Check source configuration and availability."), { status: 502 }));
+    } finally {
+      discovering = false;
+    }
+  });
+
+  router.post("/marketplace/:id/save", (req, res) => {
+    if (!marketplacePrograms().some(item => item.id === req.params.id) || typeof req.body?.saved !== "boolean") {
+      invalid("Invalid program bookmark.");
+    }
+    const saved = new Set(state.marketplace.saved || []);
+    if (req.body.saved) saved.add(req.params.id);
+    else saved.delete(req.params.id);
+    persist({ ...state, marketplace: { ...state.marketplace, saved: [...saved] } });
+    res.json({ saved: req.body.saved });
+  });
+
+  router.post("/marketplace/:id/review", (req, res) => {
+    const item = marketplacePrograms().find(program => program.id === req.params.id);
+    if (!item) invalid("Marketplace program not found.");
+    const existing = state.programs.find(program => program.marketplaceId === item.id);
+    if (existing) return res.json(existing);
+    const program = {
+      id: randomUUID(), marketplaceId: item.id, name: item.name, source: item.url, platform: item.platform,
+      inScope: [], outOfScope: [], eligible: [], excluded: [], restrictions: item.restrictions,
+      rateLimits: "", requirements: item.qualifications.join("\n"), disclosure: "", publishedBounty: "", reviewed: false,
+    };
+    save("programs", program, "Marketplace policy added for review");
+    res.status(201).json(program);
+  });
+
   router.get("/", (_req, res) => res.json({
-    ...state, catalogs: (state.catalogs || []).map(({ entries, ...catalog }) => ({ ...catalog, count: entries.length })),
+    ...state, marketplace: {
+      ...state.marketplace, sources,
+      programs: marketplacePrograms().map(item => ({ ...item, stale: stale(item) })),
+    }, catalogs: (state.catalogs || []).map(({ entries, ...catalog }) => ({ ...catalog, count: entries.length })),
     platforms, statuses, severities, reportStates,
-    findings: state.findings.map(item => ({ ...item, eligibility: policy(item) })),
+    findings: state.findings.map(item => {
+      const linked = marketplacePrograms().find(program => program.id === programFor(item.programId).marketplaceId);
+      const eligibility = policy(item);
+      return { ...item, eligibility, marketplaceReview: linked && reviewMarketplaceFinding(linked, item, eligibility) };
+    }),
   }));
 
   let syncing = false;
@@ -237,6 +323,7 @@ export function bountyRouter({ token, directory }) {
       disclosure: field(input.disclosure, "disclosure policy"),
       publishedBounty: field(input.publishedBounty, "published bounty"),
       reviewed: input.reviewed === true,
+      marketplaceId: input.id ? programFor(input.id).marketplaceId : undefined,
     };
       save("programs", program, input.id ? "Program policy updated" : "Program policy recorded",
       input.id ? programFor(input.id) : undefined);
@@ -293,6 +380,11 @@ export function bountyRouter({ token, directory }) {
     const transitions = { Draft: ["Approved"], Approved: ["Submitted"], Submitted: ["Accepted", "Rejected", "Duplicate"] };
     if (!transitions[finding.reportState]?.includes(next)) invalid("Invalid report transition.");
     const program = programFor(finding.programId);
+    const linked = marketplacePrograms().find(item => item.id === program.marketplaceId);
+    if (linked && ["Approved", "Submitted"].includes(next) &&
+        reviewMarketplaceFinding(linked, finding, policy(finding)) !== "Potentially eligible finding") {
+      invalid("Review current published scope and resolve marketplace eligibility before advancing the report.");
+    }
     if (next === "Submitted" && finding.approvedPolicy !== policyRevision(program.id)) {
       invalid("The program policy changed after approval. Revise and approve the finding again.");
     }
@@ -300,21 +392,31 @@ export function bountyRouter({ token, directory }) {
       invalid("Resolve the evidence and eligibility flags before recording approval or submission.");
     }
     const updated = { ...finding, reportState: next };
-    if (next === "Approved") updated.approvedPolicy = policyRevision(program.id);
+    if (next === "Approved") {
+      updated.approvedPolicy = policyRevision(program.id);
+      updated.approvedMarketplace = linked?.revision;
+    }
+    if (next === "Submitted" && linked && finding.approvedMarketplace !== linked.revision) {
+      invalid("The marketplace policy changed after approval. Revise and approve the finding again.");
+    }
     save("findings", updated, `Report marked ${next.toLowerCase()}`);
     res.json(updated);
   });
 
-  router.post("/findings/:id/payment", (req, res) => {
+  router.post("/findings/:id/:ledger(award|payment)", (req, res) => {
     const finding = findingFor(req.params.id);
     const amount = field(req.body?.amount, "payment amount", true);
     const currency = field(req.body?.currency, "payment currency", true).toUpperCase();
     const reference = field(req.body?.reference, "payment reference", true);
     if (finding.reportState !== "Accepted" || !/^\d{1,12}(?:\.\d{1,4})?$/.test(amount) ||
         Number(amount) <= 0 || !/^[A-Z]{3}$/.test(currency)) invalid("Record a positive payment on an accepted report.");
-    const payment = { amount, currency, reference, recordedAt: new Date().toISOString() };
-    save("findings", { ...finding, payment }, "Actual payment recorded", finding.payment);
-    res.json(payment);
+    const key = req.params.ledger;
+    const date = req.body.date || new Date().toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+        new Date(date).toISOString().slice(0, 10) !== date || Date.parse(date) > Date.now()) invalid("Enter a valid transaction date.");
+    const entry = { amount, currency, reference, date, recordedAt: new Date().toISOString() };
+    save("findings", { ...finding, [key]: entry }, key === "award" ? "Confirmed award recorded" : "Actual payment recorded", finding[key]);
+    res.json(entry);
   });
 
   router.get("/findings/:id/report/:format", (req, res) => {

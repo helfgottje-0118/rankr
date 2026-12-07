@@ -14,3 +14,15 @@
 .bounty-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .bounty-workspace dt { font-weight: 600; }
 .bounty-workspace dd { margin: 0 0 .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.marketplace-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: .65rem;
+  margin-block: .75rem;
+}
+
+.bounty-actions button[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
