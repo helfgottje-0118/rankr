@@ -1,3 +1,4 @@
+if (!process.env.NODE_USE_ENV_PROXY) process.env.NODE_USE_ENV_PROXY = "1";
 import express from "express";
 import cors from "cors";
 import { fileURLToPath } from "url";
@@ -6,6 +7,7 @@ import { generateLeads } from "./leads.js";
 import { findOwner } from "./contact.js";
 import { draftMessage } from "./message.js";
 import { searchWeb } from "./search.js";
+import { securityRouter } from "./security/api.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -549,6 +551,8 @@ app.get("/fixed/wp-content/debug.log", (req, res) => res.status(404).json({ erro
 app.use("/demo", express.static(fileURLToPath(new URL("../../demo", import.meta.url)), { extensions: ["html"] }));
 
 const frontendDist = fileURLToPath(new URL("../../frontend/dist", import.meta.url));
+app.use("/api/security", securityRouter());
+
 app.use(express.static(frontendDist));
 app.get("*", (req, res) => res.sendFile(`${frontendDist}/index.html`));
 

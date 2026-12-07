@@ -13,5 +13,8 @@
     "php-parser": "^3.7.0",
     "playwright": "^1.63.0",
     "whois": "^2.16.2"
+  },
+  "bin": {
+    "rankr": "bin/rankr.js"
   }
 }
