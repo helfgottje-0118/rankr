@@ -76,4 +76,18 @@ test("workspace separates auth, approval, duplicates, downloaded evidence and ac
   assert.equal(data.findings.find(finding => finding.id === second.id).eligibility, "Previously identified within Rankr");
   assert.equal(data.findings.find(finding => finding.id === item.id).payment.amount, "10.50");
   assert.equal(data.events.find(event => event.action === "Program policy updated").details.name, rules.name);
+  const php = await (await send("/findings", { ...fields, title: "Historical PHP CVE", cve: "CVE-2007-3205" })).json();
+  const review = await send(`/findings/${php.id}/investigate`, {
+    product: "PHP", version: "8.5.13", provenance: "Fixture package inventory",
+    confidence: "Verified runtime inventory",
+  });
+  assert.equal(review.status, 200);
+  const reviewed = await review.json();
+  assert.equal(reviewed.status, "Not applicable");
+  assert.equal(reviewed.investigation.targetVerification, "Unverified");
+  assert.equal((await send("/findings", { ...fields, id: php.id, cve: "CVE-2007-3205" })).status, 400);
+  assert.equal((await send(`/findings/${php.id}/status`, { status: "Approved" })).status, 400);
+  const validation = await (await send(`/findings/${php.id}/report/json`)).json();
+  assert.equal(validation.sections.Investigation, "Patched or mitigated");
+
 });

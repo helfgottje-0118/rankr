@@ -132,6 +132,11 @@ export default function BountyWorkspace() {
           : lookup.retrievedAt ? `${lookup.cve} is absent from the synchronized catalog.` : "Synchronize the catalog to check membership."}</p>}
       </section>
       <section>
+        <h2>Vulnerability Laboratory</h2>
+        <p>CVE-2007-3205 · PHP 8.5.13 secure negative control</p>
+        <p>The offline fixture checks that PHP requires an explicit result array and keeps synthetic parser output in that array. Run it locally from the repository's lab/php-negative-control directory. Results apply to the fixture runtime only.</p>
+      </section>
+      <section>
         <h2>Findings and evidence</h2>
         {data.programs.length > 0 && <details open={finding.id ? true : undefined}>
           <summary>{finding.id ? "Revise finding" : "Record finding"}</summary>
@@ -156,6 +161,38 @@ export default function BountyWorkspace() {
           <p>{item.asset} · {item.eligibility} · {item.reportState}</p>
           <dl>{findingFields.filter(([key]) => item[key]).map(([key, label]) =>
             <React.Fragment key={key}><dt>{label}</dt><dd>{item[key]}</dd></React.Fragment>)}</dl>
+          {item.investigation && <div>
+            <h3>Applicability investigation</h3>
+            <dl>
+              <dt>Conclusion</dt><dd>{item.investigation.status}</dd>
+              <dt>Advisory applicability</dt><dd>{item.investigation.advisoryApplicability}</dd>
+              <dt>Version confidence</dt><dd>{item.investigation.inventory.confidence}</dd>
+              <dt>Configuration applicability</dt><dd>{item.investigation.configurationApplicability}</dd>
+              <dt>Target verification</dt><dd>{item.investigation.targetVerification}</dd>
+              <dt>Analysis</dt><dd>{item.investigation.analysis}</dd>
+              {item.investigation.prerequisites.length > 0 && <><dt>Prerequisites</dt><dd>{item.investigation.prerequisites.join("\n")}</dd></>}
+              {item.investigation.evidenceMissing.length > 0 && <><dt>Missing evidence</dt><dd>{item.investigation.evidenceMissing.join("\n")}</dd></>}
+              <dt>Laboratory coverage</dt><dd>{item.investigation.lab}</dd>
+            </dl>
+            {item.investigation.references.length > 0 && <ul>{item.investigation.references.map(url =>
+              <li key={url}><a href={url} target="_blank" rel="noreferrer">{url}</a></li>)}</ul>}
+          </div>}
+          {["Draft", "Approved"].includes(item.reportState) && <details>
+            <summary>Investigate vulnerability</summary>
+            <form onSubmit={event => {
+              event.preventDefault();
+              const inventory = Object.fromEntries(new FormData(event.currentTarget));
+              run(async () => { await request(`/findings/${item.id}/investigate`, inventory); await refresh(); });
+            }}>
+              <label>Software product<input name="product" defaultValue={item.investigation?.inventory.product} /></label>
+              <label>Software version<input name="version" defaultValue={item.investigation?.inventory.version} /></label>
+              <label>Inventory provenance<input name="provenance" defaultValue={item.investigation?.inventory.provenance} /></label>
+              <label>Version confidence<select name="confidence" defaultValue={item.investigation?.inventory.confidence || "Unknown"}>
+                {["Unknown", "Header or public marker", "Verified runtime inventory"].map(value => <option key={value}>{value}</option>)}
+              </select></label>
+              <button>Check advisory applicability</button>
+            </form>
+          </details>}
           <div className="bounty-actions">
             {["Draft", "Approved"].includes(item.reportState) && <button onClick={() => setFinding(item)}>Revise</button>}
             {["md", "html", "json"].map(format => <button key={format} onClick={() => run(() => download(item.id, format))}>

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import express from "express";
 import { fetchKev } from "./kev.js";
+import { investigate } from "./investigation.js";
 
 const statuses = ["Confirmed", "Likely affected", "Potential", "Informational", "Security hardening",
   "False positive", "Not applicable", "Unable to verify", "Not tested"];
@@ -66,6 +67,7 @@ export function classifyFinding(input) {
 }
 
 export function eligibility(finding, program, duplicate) {
+  if (finding.investigation?.status === "Patched or mitigated") return "Required behavior absent";
   const scope = scopeStatus(program, finding.asset);
   if (scope !== "In recorded scope") return scope;
   if (program.excluded.some(item => item.toLowerCase() === finding.category.toLowerCase()) ||
@@ -105,6 +107,18 @@ export function report(finding, program, format) {
     "References": finding.references,
     "Limitations": finding.limitations,
     "Manual review rationale": finding.reviewReason,
+    ...(finding.investigation ? {
+      "Investigation": finding.investigation.status,
+      "Inventory": Object.values(finding.investigation.inventory).filter(Boolean).join(" · "),
+      "Advisory applicability": finding.investigation.advisoryApplicability,
+      "Configuration applicability": finding.investigation.configurationApplicability,
+      "Prerequisites": finding.investigation.prerequisites.join("\n"),
+      "Advisory analysis": finding.investigation.analysis,
+      "Advisory references": finding.investigation.references.join("\n"),
+      "Missing evidence": finding.investigation.evidenceMissing.join("\n"),
+      "Laboratory coverage": finding.investigation.lab,
+      "Target verification": finding.investigation.targetVerification,
+    } : {}),
   };
   if (format === "json") return JSON.stringify({ title: finding.title, sections }, null, 2);
   if (format === "html") return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${escapeHtml(finding.title)}</title>
@@ -236,12 +250,41 @@ export function bountyRouter({ token, directory }) {
     if (previous && !["Draft", "Approved"].includes(previous.reportState)) invalid("Submitted findings are read-only.");
     const asset = assetOrigin(input.asset);
     const fields = classifyFinding(input);
+    const oldInventory = previous?.cve === fields.cve && previous?.asset === asset ? previous?.investigation?.inventory : null;
+    const investigation = investigate(fields, oldInventory || {});
+    if (fields.status === "Confirmed" && investigation.status === "Patched or mitigated") {
+      invalid("The verified runtime lacks the advisory prerequisite. Revise the classification before confirming.");
+    }
     const fingerprint = digest(JSON.stringify([program.id, asset, fields.category.toLowerCase(),
       fields.title.toLowerCase(), fields.cve])).toString("hex");
-    const finding = { ...fields, asset, programId: program.id, id: previous?.id || randomUUID(),
+    const finding = { ...fields, investigation, asset, programId: program.id, id: previous?.id || randomUUID(),
       createdAt: previous?.createdAt || new Date().toISOString(), fingerprint, reportState: "Draft" };
     save("findings", finding, previous ? "Finding revised" : "Finding recorded");
     res.status(previous ? 200 : 201).json(finding);
+  });
+
+  router.post("/findings/:id/investigate", (req, res) => {
+    const finding = findingFor(req.params.id);
+    if (!["Draft", "Approved"].includes(finding.reportState)) invalid("Submitted findings are read-only.");
+    const inventory = {
+      product: field(req.body?.product, "software product"),
+      version: field(req.body?.version, "software version"),
+      provenance: field(req.body?.provenance, "inventory provenance"),
+      confidence: choice(req.body?.confidence, ["Unknown", "Header or public marker", "Verified runtime inventory"], "version confidence"),
+    };
+    if (inventory.confidence === "Verified runtime inventory" &&
+        (!inventory.provenance || !inventory.product || !inventory.version)) {
+      invalid("Verified inventory requires a product, version and provenance.");
+    }
+    const investigation = investigate(finding, inventory);
+    const revised = { ...finding, investigation, reportState: "Draft" };
+    if (investigation.status === "Patched or mitigated" && finding.status === "Confirmed") {
+      revised.status = "Not applicable";
+      revised.investigation = investigate(revised, inventory);
+    }
+    delete revised.approvedPolicy;
+    save("findings", revised, "Applicability reviewed");
+    res.json(revised);
   });
 
   router.post("/findings/:id/status", (req, res) => {

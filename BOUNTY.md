@@ -44,3 +44,9 @@ Remaining work includes platform import adapters, additional intelligence source
 
 - Backend workspace fixtures are in `backend/test/bounty.integration.mjs`. Run `npm test` in `backend/` for those and the original guided-demo suite. The browser-dependent demo regression requires a host able to launch Chromium.
 - Run `npm run build` in `frontend/` to compile the application.
+
+## V4 applicability checkpoint
+
+Each new or revised finding gets an applicability review. Existing records can be reviewed from the finding panel. The current curated rule covers CVE-2007-3205. The PHP manual dates deprecation of the one-argument behavior to 7.2 and makes the output parameter mandatory from 8.0. PHP 8.5.13 therefore lacks the required behavior if the runtime version is accurate. Header clues and a WordPress login page are provisional evidence. Use the [PHP manual](https://www.php.net/manual/en/function.parse-str.php), [PHP migration notes](https://www.php.net/manual/en/migration80.incompatible.php), and [NVD record](https://nvd.nist.gov/vuln/detail/CVE-2007-3205) as review references.
+
+The [PHP negative-control lab](lab/php-negative-control/README.md) checks modern PHP behavior in a network-disabled container. It does not reproduce the historic issue or establish target impact. Other categories currently use the generic evidence intake and manual review. Automatic advisory retrieval, backport resolution, automated Docker execution, and ingestion of laboratory results remain open. This workspace does not execute target tests.
