@@ -25,7 +25,7 @@ export function findSimilar(f, pool, threshold = 0.75) {
   const out = [];
   for (const g of pool) {
     if (g === f || g.id === f.id) continue;
-    if (g.fingerprint === f.fingerprint) { out.push({ id: g.id, match: "exact", similarity: 1 }); continue; }
+    if (f.fingerprint && g.fingerprint === f.fingerprint) { out.push({ id: g.id, match: "exact", similarity: 1 }); continue; }
     if (g.category !== f.category) continue;
     const sameComponent = g.file === f.file || (g.target?.name && g.target?.name === f.target?.name && g.file?.split("/").pop() === f.file?.split("/").pop());
     if (!sameComponent) continue;

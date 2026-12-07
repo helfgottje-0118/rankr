@@ -15,15 +15,30 @@ export function which(bin) {
   return r.status === 0 ? r.stdout.trim().split("\n")[0] : null;
 }
 
-export function run(cmd, args, { cwd, timeoutMs = 600000, env } = {}) {
+const PROXY_VARS = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy", "NODE_USE_ENV_PROXY"];
+export function run(cmd, args, { cwd, timeoutMs = 600000, env, offline = false } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "", stderr = "";
-    const t = setTimeout(() => { child.kill("SIGKILL"); stderr += "\n[rankr] timed out"; }, timeoutMs);
+    // offline: hint only; we keep the HTTPS proxy in the env so any stray network call a
+    // tool makes fails fast (proxy 403) instead of hanging on a direct connect timeout.
+    const base = { ...process.env };
+    // Run in its own process group so we can reap stray worker/telemetry children.
+    const child = spawn(cmd, args, { cwd, env: { ...base, ...env }, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    let stdout = "", stderr = "", done = false;
+    const finish = (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      // Reap any lingering children (e.g. semgrep's background telemetry) that keep the
+      // pipe open after the main process has exited; otherwise 'close' is delayed.
+      try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      resolve({ code, stdout, stderr });
+    };
+    const t = setTimeout(() => { stderr += "\n[rankr] timed out"; try { process.kill(-child.pid, "SIGKILL"); } catch {} finish(-2); }, timeoutMs);
     child.stdout.on("data", (d) => { if (stdout.length < 200e6) stdout += d; });
     child.stderr.on("data", (d) => { if (stderr.length < 2e6) stderr += d; });
-    child.on("error", (e) => { clearTimeout(t); resolve({ code: -1, stdout, stderr: String(e) }); });
-    child.on("close", (code) => { clearTimeout(t); resolve({ code, stdout, stderr }); });
+    child.on("error", (e) => { stderr += String(e); finish(-1); });
+    // Resolve as soon as the main process exits; drain a tick of trailing output first.
+    child.on("exit", (code) => setTimeout(() => finish(code), 50));
   });
 }
 
@@ -49,13 +64,36 @@ function categoryFromText(t) {
   return "other";
 }
 
+// Semgrep's very first run initializes a settings file and will try to reach the registry,
+// which hangs (~90s) behind a restrictive network. Pre-seed the settings file so every run
+// is offline and fast. Honours SEMGREP_SETTINGS_FILE if the operator sets it.
+let _sgVer;
+function semgrepVersion() {
+  if (_sgVer !== undefined) return _sgVer;
+  // --version alone triggers an update check that can hang; disable it and the env probe.
+  const r = spawnSync("semgrep", ["--version", "--disable-version-check"], { encoding: "utf8", timeout: 10000, env: { ...process.env, SEMGREP_ENABLE_VERSION_CHECK: "0", SEMGREP_SEND_METRICS: "off" } });
+  _sgVer = (r.stdout || "").trim().split("\n")[0] || "unknown";
+  return _sgVer;
+}
+
+function ensureSemgrepSettings() {
+  try {
+    const file = process.env.SEMGREP_SETTINGS_FILE || path.join(os.homedir(), ".semgrep", "settings.yml");
+    if (fs.existsSync(file) && fs.statSync(file).size > 0) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const uuid = (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2));
+    fs.writeFileSync(file, `has_shown_metrics_notification: true\nanonymous_user_id: ${uuid}\n`);
+  } catch {}
+}
+
 // ------------------------------- Semgrep -------------------------------
 export async function runSemgrep(root, { configs = [] } = {}) {
   const started = Date.now();
   if (!which("semgrep")) return { tool: "semgrep", status: "skipped", reason: "semgrep not installed (pip install semgrep)", findings: [], ms: 0 };
+  ensureSemgrepSettings();
   const cfgs = [SEMGREP_RULES_DIR, ...configs, ...(process.env.RANKR_SEMGREP_CONFIG ? process.env.RANKR_SEMGREP_CONFIG.split(",") : [])];
   const args = ["scan", "--json", "--metrics=off", "--disable-version-check", "--quiet", "--timeout", "30", "--max-target-bytes", "2000000", ...cfgs.flatMap((c) => ["--config", c]), root];
-  const r = await run("semgrep", args, { timeoutMs: 900000, env: { SEMGREP_SEND_METRICS: "off" } });
+  const r = await run("semgrep", args, { timeoutMs: 900000, offline: true, env: { SEMGREP_SEND_METRICS: "off" } });
   let data;
   try { data = JSON.parse(r.stdout); } catch { return { tool: "semgrep", status: "failed", reason: (r.stderr || "no JSON output").slice(0, 400), findings: [], ms: Date.now() - started }; }
   const base = fs.statSync(root).isFile() ? path.dirname(root) : root;
@@ -80,7 +118,7 @@ export async function runSemgrep(root, { configs = [] } = {}) {
       evidence: { dataflow: x.extra?.dataflow_trace ? summariseTrace(x.extra.dataflow_trace) : undefined },
     };
   });
-  return { tool: "semgrep", status: "ran", findings, ms: Date.now() - started, errors: (data.errors || []).length, version: (spawnSync("semgrep", ["--version"], { encoding: "utf8" }).stdout || "").trim() };
+  return { tool: "semgrep", status: "ran", findings, ms: Date.now() - started, errors: (data.errors || []).length, version: semgrepVersion() };
 }
 
 function summariseTrace(t) {
@@ -95,7 +133,7 @@ export async function runGitleaks(root) {
   const started = Date.now();
   if (!which("gitleaks")) return { tool: "gitleaks", status: "skipped", reason: "gitleaks not installed (go install github.com/zricethezav/gitleaks/v8@latest)", findings: [], ms: 0 };
   const out = path.join(os.tmpdir(), `rankr-gitleaks-${process.pid}-${Date.now()}.json`);
-  const r = await run("gitleaks", ["dir", root, "--report-format", "json", "--report-path", out, "--no-banner", "--redact", "--exit-code", "0", "--max-target-megabytes", "5"], { timeoutMs: 600000 });
+  const r = await run("gitleaks", ["dir", root, "--report-format", "json", "--report-path", out, "--no-banner", "--redact", "--exit-code", "0", "--max-target-megabytes", "5"], { timeoutMs: 600000, offline: true });
   let data = [];
   try { data = JSON.parse(fs.readFileSync(out, "utf8")); fs.unlinkSync(out); } catch { return { tool: "gitleaks", status: "failed", reason: r.stderr.slice(0, 400), findings: [], ms: Date.now() - started }; }
   const base = fs.statSync(root).isFile() ? path.dirname(root) : root;
@@ -185,7 +223,7 @@ export function depFinding({ tool, file, line, pkg, version, ecosystem, vulnId, 
 export async function runBandit(root) {
   const started = Date.now();
   if (!which("bandit")) return { tool: "bandit", status: "skipped", reason: "bandit not installed (pip install bandit)", findings: [], ms: 0 };
-  const r = await run("bandit", ["-r", "-f", "json", "-q", "-x", "node_modules,venv,.venv,vendor,tests,test", root], { timeoutMs: 600000 });
+  const r = await run("bandit", ["-r", "-f", "json", "-q", "-x", "node_modules,venv,.venv,vendor,tests,test", root], { timeoutMs: 600000, offline: true });
   let data;
   try { data = JSON.parse(r.stdout); } catch { return { tool: "bandit", status: "failed", reason: r.stderr.slice(0, 300), findings: [], ms: Date.now() - started }; }
   const base = fs.statSync(root).isFile() ? path.dirname(root) : root;
@@ -200,7 +238,7 @@ export async function runBandit(root) {
 export async function runGosec(root) {
   const started = Date.now();
   if (!which("gosec")) return { tool: "gosec", status: "skipped", reason: "gosec not installed (go install github.com/securego/gosec/v2/cmd/gosec@latest)", findings: [], ms: 0 };
-  const r = await run("gosec", ["-fmt=json", "-quiet", "-no-fail", "./..."], { cwd: root, timeoutMs: 600000, env: { GOFLAGS: "-mod=mod" } });
+  const r = await run("gosec", ["-fmt=json", "-quiet", "-no-fail", "./..."], { cwd: root, timeoutMs: 600000, offline: true, env: { GOFLAGS: "-mod=mod" } });
   let data;
   try { data = JSON.parse(r.stdout); } catch { return { tool: "gosec", status: "failed", reason: (r.stderr || r.stdout).slice(0, 300), findings: [], ms: Date.now() - started }; }
   const findings = (data.Issues || []).map((x) => ({
@@ -213,7 +251,7 @@ export async function runGosec(root) {
 export async function runBrakeman(root) {
   const started = Date.now();
   if (!which("brakeman")) return { tool: "brakeman", status: "skipped", reason: "brakeman not installed (gem install brakeman)", findings: [], ms: 0 };
-  const r = await run("brakeman", ["-q", "-f", "json", "--no-pager", "--force", "--no-exit-on-warn", "--no-exit-on-error", root], { timeoutMs: 600000 });
+  const r = await run("brakeman", ["-q", "-f", "json", "--no-pager", "--force", "--no-exit-on-warn", "--no-exit-on-error", root], { timeoutMs: 600000, offline: true });
   let data;
   try { data = JSON.parse(r.stdout); } catch { return { tool: "brakeman", status: "failed", reason: r.stderr.slice(0, 300), findings: [], ms: Date.now() - started }; }
   const findings = (data.warnings || []).map((x) => ({
