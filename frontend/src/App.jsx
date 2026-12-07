@@ -44,7 +44,7 @@ export default function App() {
   const [chat, setChat] = useState(null);
   const [error, setError] = useState("");
 
-  const [hunt, setHunt] = useState({ what: "dentist", city: "charleston", state: "sc", count: 20, engine: "all" });
+  const [hunt, setHunt] = useState({ what: "dentist", city: "charleston", state: "sc", count: 20, engine: "all", boundary: "city", radius: "10" });
   const [huntState, setHuntState] = useState("idle"); // idle | running | done
   const [huntResult, setHuntResult] = useState(null);
   const [huntError, setHuntError] = useState("");
@@ -155,7 +155,7 @@ export default function App() {
       const res = await fetch("/api/hunt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ what: hunt.what, city: hunt.city, state: hunt.state, count: hunt.count, workers: 4, engine: hunt.engine }),
+        body: JSON.stringify(hunt),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Hunt failed");
@@ -207,8 +207,9 @@ export default function App() {
       findings: l.findings,
       checkedAt: l.checkedAt,
     };
-    sessionStorage.setItem(`rankr:detail:${l.domain}`, JSON.stringify(detail));
-    window.open(`${location.origin}${location.pathname}#/audit?domain=${encodeURIComponent(l.domain)}`, "_blank");
+    const detailId = crypto.randomUUID();
+    sessionStorage.setItem(`rankr:lead-detail:${detailId}`, JSON.stringify(detail));
+    window.open(`${location.origin}${location.pathname}#/audit?domain=${encodeURIComponent(l.domain)}&detail=${detailId}`, "_blank");
   };
 
   const refreshAudit = async () => {
@@ -257,6 +258,7 @@ export default function App() {
       setAudit(auditObj);
       setState("done");
       setError("");
+      if (auditObj.source === "hunt-cache") return;
       fetch("/api/owner", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -298,7 +300,9 @@ export default function App() {
         })
         .catch(() => {});
     };
-    const cached = sessionStorage.getItem(`rankr:detail:${domain}`);
+    const detailId = new URLSearchParams(location.hash.split("?")[1]).get("detail");
+    const cached = sessionStorage.getItem(detailId ? `rankr:lead-detail:${detailId}` : `rankr:detail:${domain}`);
+    if (detailId) sessionStorage.removeItem(`rankr:lead-detail:${detailId}`);
     if (cached) {
       finalize(JSON.parse(cached));
       return;
@@ -405,10 +409,10 @@ export default function App() {
   };
 
   const downloadHuntCSV = () => {
-    const rows = [["score","verdict","company","domain","industry","query","city","email","phone","cms","cmsVersion","hackRisk","issues","top_fixes","pitch_angle","fix_suggestion"]];
+    const rows = [["score","verdict","company","domain","industry","query","city","state","postal_code","location_status","location_source","email","phone","cms","cmsVersion","hackRisk","issues","top_fixes","pitch_angle","fix_suggestion"]];
     for (const l of huntResult.leads) {
       rows.push([
-        l.score, l.verdict, l.businessName, l.domain, l.industry, l.query || "", l.city, l.email, l.phone,
+        l.score, l.verdict, l.businessName, l.domain, l.industry, l.query || "", l.city, l.state, l.location?.address.zip, l.location?.status, l.location?.address.source, l.email, l.phone,
         l.cms || "", l.cmsVersion || "", l.hackRisk && l.hackRisk.level || "",
         l.issuesFoundCount, l.topIssues.join(" | "), l.pitchAngle, l.fixSuggestion,
       ]);
@@ -608,11 +612,30 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
           <label>State</label>
           <input
             value={hunt.state}
-            maxLength={2}
             onChange={(e) => setHunt({ ...hunt, state: e.target.value.toLowerCase().replace(/"/g, "") })}
-            placeholder="sc, fl, tx…  or blank = all"
+            placeholder="SC"
           />
         </div>
+        <div className="hunt-field">
+          <label htmlFor="hunt-boundary">Search boundary</label>
+          <select id="hunt-boundary" value={hunt.boundary} onChange={event => setHunt({ ...hunt, boundary: event.target.value })}>
+            <option value="city">Exact city only</option><option value="radius">Within a radius</option><option value="state">Entire state</option>
+          </select>
+        </div>
+        {hunt.boundary === "radius" && <>
+          <div className="hunt-field">
+            <label htmlFor="hunt-radius">Radius in miles</label>
+            <input id="hunt-radius" type="number" min="0.1" max="250" step="0.1" list="hunt-radii" value={hunt.radius}
+              onChange={event => setHunt({ ...hunt, radius: event.target.value })} required />
+            <datalist id="hunt-radii">{[5, 10, 25, 50].map(radius => <option value={radius} key={radius} />)}</datalist>
+          </div>
+          {[["centerLatitude", "Center latitude"], ["centerLongitude", "Center longitude"]].map(([key, label]) =>
+            <div className="hunt-field" key={key}>
+              <label htmlFor={key}>{label}</label>
+              <input id={key} type="number" step="any" value={hunt[key] || ""} placeholder="Optional for Charleston, SC"
+                onChange={event => setHunt({ ...hunt, [key]: event.target.value })} />
+            </div>)}
+        </>}
         <div className="hunt-field hunt-count">
           <label>Sites to test</label>
           <select value={hunt.count} onChange={(e) => setHunt({ ...hunt, count: Number(e.target.value) })}>
@@ -633,18 +656,13 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
           {state === "running" ? "Hunting the web…" : "🔎 Hunt for leads"}
         </button>
       </form>
-      <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-        Blank field = all {hunt.state === "*" || hunt.state === "" ? "states" : "locations"}. Use commas to list several{" "}
-        (e.g. <code>dentist, plumber, mechanic</code>). <button className="chip chip-btn" onClick={() => setHunt({ ...hunt, state: "*", city: "" })}>🇺🇸 All US states + top cities</button>
-      </p>
-
       <div className="example-chips">
         <span className="muted" style={{ fontSize: 12 }}>Try: </span>
         {EXAMPLE_HUNTS.map((ex) => (
           <button
             key={ex.label}
             className="chip chip-btn"
-            onClick={() => setHunt({ what: ex.what, city: ex.city, state: ex.state, count: 20 })}
+            onClick={() => setHunt({ ...hunt, what: ex.what, city: ex.city, state: ex.state, count: 20, boundary: "city", centerLatitude: "", centerLongitude: "" })}
           >
             {ex.label}
           </button>
@@ -671,7 +689,8 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
               <p className="muted">
                 {result.engine} · {result.searched} found · {result.audited} audited · {result.leads.length} scored
                 {result.probes > 1 && <span> · {result.probes} locations/business types tested</span>}
-                {result.truncated && <span> · capped combos</span>}
+                {result.truncated && <span> · processing cap reached</span>}
+                {result.rejected && <span> · {result.rejected.outside} outside area · {result.rejected.unverified} unverified · {result.rejected.conflicting} conflicting</span>}
                 {result.failed.length > 0 && ` · ${result.failed.length} unreachable`}
               </p>
             </div>
@@ -679,7 +698,7 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
               <button
                 className="btn btn-crm"
                 onClick={() => pushAllToCrm(result.leads)}
-                disabled={bulkCrmLoading}
+                disabled={bulkCrmLoading || !result.leads.length}
                 style={{ background: "#2563eb", color: "#fff", display: "inline-flex", alignItems: "center", gap: 6 }}
                 title="Save all found leads to your CRM (localhost:5173)"
               >
@@ -699,8 +718,8 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
 
           {result.leads.length === 0 && (
             <div className="card empty">
-              <h3>No leads found</h3>
-              <p className="muted">Try a different city/state or bump up the number of sites to test.</p>
+              <h3>No verified leads in this search</h3>
+              <p className="muted">Review the rejection counts. Try another business term or explicitly widen the search boundary.</p>
             </div>
           )}
 
@@ -744,7 +763,18 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
                 <p className="muted">
                   {l.domain} · {l.industry} {l.city ? `· ${l.city}` : ""} {l.email ? `· ${l.email}` : ""} {l.phone ? `· ${l.phone}` : ""}
                 </p>
-                {l.query && <p className="muted" style={{ fontSize: 12 }}>📍 {l.query}</p>}
+                {l.requestedLocation && <p className="muted">
+                  Requested {[l.requestedLocation.city, l.requestedLocation.state].filter(Boolean).join(", ")}
+                  {l.requestedLocation.mode === "radius" ? ` · ${l.requestedLocation.radius} miles` :
+                    l.requestedLocation.mode === "state" ? " · Entire state" : " · Exact city"}
+                </p>}
+                {l.location && <p className="muted">
+                  {l.location.status} · {l.location.address.street}, {l.city}, {l.state} {l.location.address.zip}
+                  {l.location.distance != null && ` · ${l.location.distance.toFixed(1)} miles`} ·{" "}
+                  <a href={l.location.address.source} target="_blank" rel="noreferrer">Business address source</a>
+                  {" · US Census geocoder"}
+                </p>}
+                {l.emailStatus && <p className="muted">{l.emailStatus}</p>}
                 {(l.cms || (l.hackRisk && l.hackRisk.level)) && (
                   <div className="tech-row">
                     {l.cms && <span className={`tech-chip ${l.cms === "wordpress" ? "wp" : ""}`}>CMS {l.cms}{l.cmsVersion ? ` ${l.cmsVersion}` : ""}</span>}
@@ -911,7 +941,7 @@ function AuditPanel({ url, setUrl, yourName, setYourName, yourPhone, setYourPhon
                 </div>
               ) : null}
               {audit.source === "hunt-cache" && (
-                <p className="muted" style={{ fontSize: 12 }}>Opened instantly from hunt data — owner email is loading in the background.</p>
+                <p className="muted" style={{ fontSize: 12 }}>Opened from geographically verified hunt data.</p>
               )}
               {pushToCrm && (
                 <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>

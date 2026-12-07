@@ -1,4 +1,5 @@
 import express from "express";
+import { auditVerified, candidateKey, host, readBusinessAddresses, scopeFor, scopedEmail, verifyLocation } from "./geography.js";
 import { bountyRouter } from "./bounty.js";
 import cors from "cors";
 import { fileURLToPath } from "url";
@@ -141,28 +142,6 @@ app.post("/api/search", async (req, res) => {
 
 const DEFAULT_WHATS = ["dentist", "mechanic auto repair", "plumber", "roofing company", "hair salon", "law firm", "pest control", "hvac company", "electrician", "landscaping company", "realtor", "auto body shop"];
 
-const DEFAULT_CITIES = [
-  "new york", "los angeles", "chicago", "houston", "phoenix", "philadelphia", "san antonio", "san diego",
-  "dallas", "san jose", "austin", "jacksonville", "fort worth", "columbus", "charlotte", "indianapolis",
-  "san francisco", "seattle", "denver", "washington", "boston", "nashville", "oklahoma city", "el paso",
-  "las vegas", "detroit", "portland", "memphis", "louisville", "baltimore", "milwaukee", "albuquerque",
-  "tucson", "fresno", "sacramento", "kansas city", "mesa", "atlanta", "colorado springs", "raleigh",
-  "omaha", "miami", "long beach", "virginia beach", "oakland", "minneapolis", "tampa", "arlington",
-  "new orleans", "wichita", "cleveland", "bakersfield", "aurora", "anaheim", "honolulu", "santa ana",
-  "riverside", "corpus christi", "lexington", "stockton", "henderson", "saint paul", "cincinnati",
-  "st. louis", "pittsburgh", "greensboro", "anchorage", "lincoln", "plano", "orlando", "irvine",
-  "newark", "durham", "chula vista", "toledo", "fort wayne", "st. petersburg", "laredo", "jersey city",
-  "chandler", "madison", "buffalo", "lubbock", "scottsdale", "reno", "glendale", "gilbert",
-  "winston-salem", "north las vegas", "norfolk", "chesapeake", "garland", "irving", "hialeah", "fremont",
-  "boise", "richmond", "baton rouge", "spokane", "des moines",
-];
-
-const DEFAULT_STATES = [
-  "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi", "id", "il", "in", "ia", "ks", "ky",
-  "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd",
-  "oh", "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy",
-];
-
 function splitList(v, fallback) {
   if (v === undefined || v === null || String(v).trim() === "" || String(v).trim() === "*") {
     return fallback;
@@ -207,96 +186,89 @@ function queryVariants(what, city, state) {
 }
 
 app.post("/api/hunt", async (req, res) => {
-  const { query, what, city, state, count = 8, workers = 3, engine = "all" } = req.body || {};
-  const maxCombos = 24;
+  const { query, what, city, state, count = 8, engine = "all" } = req.body || {};
+  const scopeInput = req.body || {};
+  const whats = splitList(what || query, DEFAULT_WHATS);
+  const cities = scopeInput.boundary === "state" ? [""] : splitList(city, []);
+  const states = splitList(state, []);
+  let scopes;
   try {
-    let combos;
-    if (query && String(query).trim() && !what && !city && !state) {
-      combos = [{ query: String(query).trim(), what: "", city: "", state: "" }];
-    } else {
-      const whats = splitList(what, DEFAULT_WHATS);
-      const cities = splitList(city, DEFAULT_CITIES);
-      const states = splitList(state, DEFAULT_STATES);
-      const seen = new Set();
-      combos = [];
-      for (const w of whats) {
-        for (const c of cities) {
-          for (const s of states) {
-            const loc = c && s && s !== "*" ? `"${c}, ${s}"` : c ? `"${c}"` : "";
-            const q = loc ? `${w} in ${loc}` : w;
-            const key = q.toLowerCase();
-            if (seen.has(key)) continue;
-            seen.add(key);
-            combos.push({ query: q, what: w, city: c, state: s });
-            if (combos.length >= maxCombos) break;
-          }
-          if (combos.length >= maxCombos) break;
-        }
-        if (combos.length >= maxCombos) break;
-      }
+    if (!cities.length || !states.length) throw new Error("Choose a city and state, or select Entire state.");
+    if (scopeInput.boundary === "radius" && (cities.length !== 1 || states.length !== 1)) {
+      throw new Error("Radius searches require one city and state.");
     }
-
-  if (!combos.length) return res.status(400).json({ error: "A search query is required." });
-
-  const targetAudits = Math.max(4, Math.min(Number(count) || 20, 150));
-  const perCombo = Math.max(10, Math.min(60, Math.ceil((targetAudits * 1.5) / Math.max(1, combos.length))));
-
-  const globalHosts = new Set();
-  const tasks = [];
-  let searched = 0;
-  const comboStats = [];
-  const searchErrors = [];
-
-  const searchJobs = [];
-  if (combos.length === 1) {
-    const variants = queryVariants(combos[0].what, combos[0].city, combos[0].state).slice(0, 8);
-    for (const v of variants) {
-      searchJobs.push({ variant: v, ...combos[0] });
-    }
-  } else {
-    for (const cb of combos) {
-      searchJobs.push({ variant: cb.query, ...cb });
-    }
+    scopes = cities.flatMap(cityName => states.map(stateCode => scopeFor({
+      ...scopeInput, city: cityName, state: stateCode,
+    })));
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
   }
 
-  await runPool(searchJobs, 6, async (job) => {
-    if (tasks.length >= targetAudits * 1.5) return;
-    let results = [];
-    try {
-      const search = await searchWeb(job.variant, {
-        limit: perCombo,
-        engines: [engine],
-        strict: false,
-        fast: true,
-      });
-      results = search.results || [];
-      if (search.errors && search.errors.length) searchErrors.push({ query: job.variant, errors: search.errors });
-    } catch (e) {
-      searchErrors.push({ query: job.variant, errors: [String(e.message || e).slice(0, 120)] });
-    }
-    searched += results.length;
-    let foundThis = 0;
-    for (const r of results) {
-      let host;
-      try { host = new URL(r.url).hostname.replace(/^www\./, ""); } catch { continue; }
-      if (globalHosts.has(host)) continue;
-      globalHosts.add(host);
-      tasks.push({ url: r.url, snippet: r.snippet || "", title: r.title || "", ...job });
-      foundThis++;
-      if (tasks.length >= targetAudits * 1.5) break;
-    }
-    comboStats.push({ query: job.query || job.variant, what: job.what, city: job.city, state: job.state, found: foundThis, audited: foundThis });
-  });
+  try {
+    const maxCombos = 24;
+    const combos = [...new Map(whats.flatMap(term => scopes.map(scope => {
+      const location = [scope.city, scope.state].filter(Boolean).join(", ");
+      const query = `${term} in "${location}"`;
+      return [query.toLowerCase(), { query, what: term, scope }];
+    }))).values()];
+    const targetAudits = Math.max(1, Math.min(Math.floor(Number(count) || 20), 150));
+    const perCombo = Math.max(10, Math.min(60, Math.ceil(targetAudits * 3 / combos.length)));
+    const searchJobs = combos.length === 1 && combos[0].scope.city
+      ? queryVariants(combos[0].what, combos[0].scope.city, combos[0].scope.state)
+        .slice(0, 8).map(variant => ({ ...combos[0], variant }))
+      : combos.slice(0, maxCombos).map(combo => ({ ...combo, variant: combo.query }));
+    const searchErrors = [];
+    const discoveries = await runPool(searchJobs, 6, async job => {
+      try {
+        const search = await searchWeb(job.variant, { limit: perCombo, engines: [engine], strict: false, fast: true });
+        if (search.errors?.length) searchErrors.push({ query: job.variant, errors: search.errors });
+        return (search.results || []).map(result => ({ url: result.url, query: job.query, scope: job.scope }));
+      } catch (error) {
+        searchErrors.push({ query: job.variant, errors: [String(error.message || error).slice(0, 120)] });
+        return [];
+      }
+    });
 
-  const tasksToAudit = tasks.slice(0, targetAudits);
-  const poolWorkers = Math.min(10, Math.max(6, tasksToAudit.length));
-  const audits = await runPool(tasksToAudit, poolWorkers, async (t) => {
-    const audit = await auditWebsite(t.url, { timeoutMs: 5000, captureScreens: false });
-    return { ...stripScreens(audit), snippet: t.snippet, searchTitle: t.title, query: t.query, what: t.what, city: t.city, state: t.state };
-  });
+    const all = discoveries.flat();
+    const candidates = new Map();
+    for (const candidate of all) {
+      try {
+        const key = candidateKey(candidate.url, candidate.scope);
+        if (!candidates.has(key)) candidates.set(key, candidate);
+      } catch {}
+    }
+    const evidence = new Map();
+    const verification = await runPool([...candidates.values()].slice(0, Math.min(150, targetAudits * 4)), 6,
+      async candidate => {
+        if (!evidence.has(candidate.url)) evidence.set(candidate.url, readBusinessAddresses(candidate.url).catch(() => []));
+        const addresses = await evidence.get(candidate.url);
+        return { ...candidate, location: await verifyLocation(addresses, candidate.scope) };
+      });
+
+    const selected = new Map();
+    for (const candidate of verification) {
+      if (candidate.location.status !== "Verified match") continue;
+      const domain = host(candidate.url);
+      if (!selected.has(domain)) selected.set(domain, candidate);
+    }
+    const audits = await runPool([...selected.values()].slice(0, targetAudits), 6, async candidate => {
+      const { audit } = await auditVerified(candidate, item => item.location,
+        url => auditWebsite(url, { timeoutMs: 5000, captureScreens: false }));
+      let sameHost = false;
+      try { sameHost = host(audit.finalUrl) === host(candidate.url); } catch {}
+      return { ...stripScreens(audit), sameHost, location: candidate.location, requestedLocation: candidate.scope,
+        query: candidate.query };
+    });
+    const rejected = { outside: 0, conflicting: 0, unverified: 0, hostChanged: 0 };
+    for (const { location } of verification) {
+      if (location.status === "Outside search area") rejected.outside++;
+      if (location.status === "Conflicting location") rejected.conflicting++;
+      if (location.status === "Unverified location") rejected.unverified++;
+    }
+    rejected.hostChanged = audits.filter(audit => !audit.sameHost && audit.finalUrl).length;
 
     const leads = audits
-      .filter((a) => a.statusCode !== null && a.statusCode < 500)
+      .filter((a) => a.sameHost && a.statusCode !== null && a.statusCode < 500)
       .map((a) => ({
         id: a.finalUrl,
         domain: a.domain,
@@ -304,8 +276,12 @@ app.post("/api/hunt", async (req, res) => {
         businessName: a.businessName,
         title: a.title,
         industry: a.industryGuess,
-        city: a.cityGuess,
-        email: a.email,
+        city: a.location.address.city,
+        state: a.location.address.state,
+        location: a.location,
+        requestedLocation: a.requestedLocation,
+        email: scopedEmail(a.email, a.finalUrl),
+        emailStatus: a.email && !scopedEmail(a.email, a.finalUrl) ? "Unverified email domain omitted" : "",
         phone: a.phone,
         hasContactPage: a.hasContactPage,
         hasContactForm: a.hasContactForm,
@@ -324,19 +300,20 @@ app.post("/api/hunt", async (req, res) => {
         pitchAngle: a.pitchAngle,
         fixSuggestion: a.fixSuggestion,
         recommendationReason: a.recommendationReason,
-        query: a.what ? `${a.what} · ${a.city}${a.state ? ", " + a.state : ""}` : a.query || "",
+        query: a.query,
         checkedAt: a.checkedAt,
       }))
       .sort((x, y) => (x.score === null ? 1 : y.score === null ? -1 : x.score - y.score));
 
-    const truncated = combos.length >= maxCombos;
     res.json({
       query: combos.length === 1 ? combos[0].query : `${combos.length} locations & business types`,
-      combos: comboStats,
-      probes: combos.length,
-      truncated,
-      engine: engine,
-      searched,
+      scopes,
+      probes: Math.min(combos.length, maxCombos),
+      truncated: combos.length > maxCombos || verification.length < candidates.size,
+      engine,
+      searched: all.length,
+      verified: selected.size,
+      rejected,
       audited: audits.length,
       leads,
       failed: audits.filter((a) => a.statusCode === null || a.statusCode >= 500).map((a) => ({ url: a.url, reason: (a.recommendationReason || "").slice(0, 120) })),
@@ -371,7 +348,10 @@ app.post("/api/crm/push", async (req, res) => {
       website: lead.url,
       phone: lead.phone || "",
       email: lead.email || "",
-      address: lead.city ? `${lead.city}${lead.state ? ', ' + lead.state : ''}` : "",
+      address: lead.location?.status === "Verified match"
+        ? [lead.location.address.street, lead.location.address.city,
+          [lead.location.address.state, lead.location.address.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ")
+        : lead.city && !lead.requestedLocation ? `${lead.city}${lead.state ? ', ' + lead.state : ''}` : "",
       notes: [
         `Rankr Lead Score: ${lead.score !== null ? lead.score : 'N/A'}/100 (${lead.verdict || ''})`,
         lead.cms ? `CMS: ${lead.cms.toUpperCase()} ${lead.cmsVersion || ''}` : '',
