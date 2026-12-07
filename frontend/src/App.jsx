@@ -174,7 +174,7 @@ export default function App() {
       finalUrl: l.url,
       url: l.url,
       domain: l.domain,
-      statusCode: 200,
+      statusCode: l.statusCode ?? 200,
       title: l.title,
       businessName: l.businessName,
       email: l.email,
@@ -199,6 +199,7 @@ export default function App() {
       leadBoost: 0,
       score: l.score,
       verdict: l.verdict,
+      siteSecurity: l.siteSecurity,
       cms: l.cms,
       cmsVersion: l.cmsVersion,
       hackRisk: l.hackRisk,
@@ -255,6 +256,7 @@ export default function App() {
     setHuntState("idle");
     const finalize = (auditObj) => {
       setAudit(auditObj);
+      setUrl(auditObj.finalUrl || auditObj.inputUrl || "");
       setState("done");
       setError("");
       fetch("/api/owner", {
@@ -372,6 +374,13 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Audit failed");
       setAudit(data);
       setState("done");
+      if (data.domain) {
+        const { desktopScreenshotB64, mobileScreenshotB64, ...snapshot } = data;
+        try {
+          sessionStorage.setItem(`rankr:detail:${data.domain}`, JSON.stringify(snapshot));
+          history.replaceState(null, "", `#/audit?domain=${encodeURIComponent(data.domain)}`);
+        } catch {}
+      }
     } catch (err) {
       setError(err.message);
       setState("idle");
@@ -748,9 +757,9 @@ function HuntPanel({ hunt, setHunt, state, runHunt, result, error, onDetail, onE
                 {(l.cms || (l.hackRisk && l.hackRisk.level)) && (
                   <div className="tech-row">
                     {l.cms && <span className={`tech-chip ${l.cms === "wordpress" ? "wp" : ""}`}>CMS {l.cms}{l.cmsVersion ? ` ${l.cmsVersion}` : ""}</span>}
-                    {l.hackRisk && l.hackRisk.level !== "n/a" && (
+                    {l.siteSecurity && l.hackRisk && l.hackRisk.level !== "n/a" && (
                       <span className={`risk-chip risk-${l.hackRisk.level}`}>
-                        Hack risk: {l.hackRisk.level}{l.hackRisk.factors && l.hackRisk.factors.length ? ` — ${l.hackRisk.factors[0]}` : ""}
+                        Hardening: {l.hackRisk.level}{l.hackRisk.factors && l.hackRisk.factors.length ? ` — ${l.hackRisk.factors[0]}` : ""}
                       </span>
                     )}
                   </div>
@@ -899,12 +908,12 @@ function AuditPanel({ url, setUrl, yourName, setYourName, yourPhone, setYourPhon
                   <span className="chip">{audit.issuesFoundCount} issues</span>
                 </p>
               )}
-              {audit.cms || (audit.hackRisk && audit.hackRisk.level !== "n/a") ? (
+              {audit.cms || (audit.siteSecurity && audit.hackRisk && audit.hackRisk.level !== "n/a") ? (
                 <div className="chip-row">
                   {audit.cms && <span className={`chip ${audit.cms === "wordpress" ? "wp-chip" : ""}`}>CMS: {audit.cms}{audit.cmsVersion ? ` ${audit.cmsVersion}` : ""}</span>}
-                  {audit.hackRisk && audit.hackRisk.level !== "n/a" && (
+                  {audit.siteSecurity && audit.hackRisk && audit.hackRisk.level !== "n/a" && (
                     <span className={`chip risk-chip risk-${audit.hackRisk.level}`}>
-                      Hack risk: {audit.hackRisk.level}
+                      Hardening: {audit.hackRisk.level}
                       {audit.hackRisk.factors && audit.hackRisk.factors.length ? ` — ${audit.hackRisk.factors.join(", ")}` : ""}
                     </span>
                   )}
@@ -996,9 +1005,12 @@ function AuditPanel({ url, setUrl, yourName, setYourName, yourPhone, setYourPhon
           {chat && chat.kind === "info" && <div className="info">{chat.text}</div>}
           {chat && chat.kind === "error" && <div className="alert">{chat.text}</div>}
 
+          <SecurityCard audit={audit} />
+          <VerificationCard key={audit.finalUrl || audit.inputUrl} audit={audit} />
+
           {audit.statusCode === null && (
             <div className="card empty">
-              <h3>Site could not be reached</h3>
+              <h3>{audit.analysisMode === "http_only" ? "Browser rendering unavailable" : "Site could not be reached"}</h3>
               <p className="muted">{audit.recommendationReason}</p>
             </div>
           )}
@@ -1068,10 +1080,6 @@ function AuditPanel({ url, setUrl, yourName, setYourName, yourPhone, setYourPhon
                   </div>
                 </div>
               ) : null}
-
-              {audit.statusCode !== null && (
-                <SecurityCard audit={audit} />
-              )}
 
               <div className="grid-2">
                 <div className="card">
@@ -1196,99 +1204,112 @@ function InfoRow({ k, v }) {
   );
 }
 
-const ATTACK_RULES = [
-  { re: /xmlrpc/i, types: ["DDoS amplification", "credential brute-force"] },
-  { re: /wp-login|login exposed/i, types: ["password brute-force", "account takeover"] },
-  { re: /wp-json[\s\S]*users|user enumeration|username/i, types: ["admin account enumeration", "targeted phishing", "ransomware entry point"] },
-  { re: /plain http|does not use https/i, types: ["on-path interception", "credential theft"] },
-  { re: /x-frame-options|frame-ancestors|clickjacking/i, types: ["clickjacking"] },
-  { re: /content-security-policy/i, types: ["cross-site scripting (XSS)", "malware injection"] },
-  { re: /strict-transport|hsts/i, types: ["protocol downgrade", "session hijack"] },
-  { re: /server reveals|stack disclosed|x-powered/i, types: ["targeted exploit intel"] },
-];
-
-function attackTypesFor(audit) {
-  const seen = new Set();
-  const add = (t) => t && seen.add(t);
-  const secFindings = (audit.findings || []).filter((f) => f.category === "security");
-  const haystack = [
-    ...secFindings.map((f) => f.message),
-    ...((audit.hackRisk && audit.hackRisk.factors) || []),
-  ].join(" | ");
-  for (const rule of ATTACK_RULES) {
-    if (rule.re.test(haystack)) rule.types.forEach(add);
-  }
-  if (audit.cms === "wordpress") { add("malware & SEO spam"); if ((audit.hackRisk && audit.hackRisk.level) === "high") add("defacement / ransomware"); }
-  return [...seen];
-}
-
 function SecurityCard({ audit }) {
-  const risk = (audit.hackRisk && audit.hackRisk.level) || "n/a";
-  const factors = (audit.hackRisk && audit.hackRisk.factors) || [];
-  const secFindings = (audit.findings || []).filter((f) => f.category === "security");
-  const cmsLabel = audit.cms
-    ? audit.cms.toLowerCase() === "wordpress"
-      ? `WordPress${audit.cmsVersion ? ` ${audit.cmsVersion}` : ""}`
-      : `${audit.cms}${audit.cmsVersion ? ` ${audit.cmsVersion}` : ""}`
-    : "None detected (hand-coded or static site)";
+  const security = audit.siteSecurity || {};
+  const findings = audit.siteSecurity ? (audit.findings || []).filter(({ category }) => category === "security") : [];
   return (
-    <div className="card sec-card">
-      <div className="card-head">
-        <h3>🛡️ Security &amp; can it be hacked?</h3>
-        <span className={`risk-chip risk-${risk}`}>
-          {risk === "n/a" ? "Uncheckable" : `${risk.toUpperCase()} HACK RISK`}
-        </span>
-      </div>
+    <section className="card sec-card">
+      <h3>Security</h3>
       <div className="grid-2">
         <div>
-          <InfoRow k="Website platform" v={cmsLabel} />
-          <InfoRow k="Uses WordPress?" v={audit.cms === "wordpress" ? "Yes" : audit.cms ? "No" : "Unknown"} />
+          <InfoRow k="Website platform" v={security.platform || "Unknown"} />
+          <InfoRow k="CMS name" v={security.cms || "Unknown"} />
+          <InfoRow k="CMS version" v={security.cmsVersion || "Unknown"} />
+          <InfoRow k="Uses WordPress" v={security.wordpress || "Unknown"} />
         </div>
         <div>
-          <h4 style={{ marginBottom: 6 }}>Why this risk level</h4>
-          {factors.length ? (
-            <ul className="risk-list">
-              {factors.map((f, i) => <li key={i}>{f}</li>)}
-            </ul>
-          ) : (
-            <p className="muted" style={{ fontSize: 13 }}>No common exposures detected on this visit.</p>
-          )}
+          <InfoRow k="Uses PHP" v={security.php || "Unknown"} />
+          <InfoRow k="PHP version" v={security.version || (
+            ["Confirmed", "Likely"].includes(security.php) ? "PHP detected — version unknown." : "Unknown"
+          )} />
+          <InfoRow k="PHP version confidence" v={security.versionConfidence || "Unknown"} />
+          <InfoRow k="PHP upstream support" v={security.support || "Unknown"} />
         </div>
       </div>
-      {(() => {
-        const attacks = attackTypesFor(audit);
-        if (!attacks.length) return null;
-        return (
-          <div className="attack-zone">
-            <h4 style={{ marginBottom: 6 }}>What attackers could actually do</h4>
-            <div className="attack-pills">
-              {attacks.map((a, i) => <span key={i} className="attack-pill">{a}</span>)}
-            </div>
-          </div>
-        );
-      })()}
-      {(() => {
-        const risk = audit.hackRisk && audit.hackRisk.level;
-        if (risk !== "high" && risk !== "medium") return null;
-        return (
-          <div className="sec-fix">
-            <h4 style={{ marginBottom: 6, color: "#096dd9" }}>Suggested fix (free): put it behind Cloudflare</h4>
-            <ul className="risk-list" style={{ color: "var(--muted)" }}>
-              <li>Cloudflare free plan hides your admin login behind an access rule</li>
-              <li>Blocks XML-RPC floods and DDoS before they reach your host</li>
-              <li>Wraps the site in free HTTPS</li>
-            </ul>
-          </div>
-        );
-      })()}
-      {secFindings.length > 0 && (
+      <h4>Detection evidence</h4>
+      {security.evidence?.length ? (
+        <ul className="risk-list">{security.evidence.map((item) => <li key={item}>{item}</li>)}</ul>
+      ) : <p className="muted">No technology evidence recorded.</p>}
+      {security.references?.length > 0 && (
+        <p><a href={security.references[0]}>PHP support lifecycle</a>{" · "}
+          <a href={security.references[1]}>PHP security release notes</a></p>
+      )}
+      <InfoRow k="Potentially applicable CVEs" v={security.advisories?.map(({ cve }) => cve).join(", ") || "None identified by the available rules"} />
+      {findings.length > 0 && (
         <>
-          <h4 style={{ marginTop: 14, marginBottom: 8 }}>Security findings</h4>
-          <ul className="risk-list">
-            {secFindings.map((f, i) => <li key={i}><strong>{f.points} pts</strong> — {f.message}</li>)}
-          </ul>
+          <h4>Hardening observations</h4>
+          <ul className="risk-list">{findings.map(({ message }) => <li key={message}>{message}</li>)}</ul>
         </>
       )}
-    </div>
+    </section>
+  );
+}
+
+function VerificationCard({ audit }) {
+  const site = audit.finalUrl || audit.inputUrl || audit.url;
+  const advisories = audit.siteSecurity?.advisories || [];
+  const [docker, setDocker] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/audit/docker-status", { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("Docker status unavailable");
+        return response.json();
+      })
+      .then(setDocker)
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  const storageKey = `rankr:advisory-review:${site}`;
+  const [reviewed, setReviewed] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(storageKey)) || {}; } catch { return {}; }
+  });
+  const reviewKey = (finding) => `${finding.cve}:${audit.siteSecurity.version}`;
+  const review = (finding) => {
+    const next = { ...reviewed, [reviewKey(finding)]: new Date().toISOString() };
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch {}
+    setReviewed(next);
+  };
+  const exportReport = () => {
+    const report = {
+      site, checkedAt: audit.checkedAt, siteSecurity: audit.siteSecurity,
+      hardening: (audit.siteSecurity ? audit.findings || [] : []).filter(({ category }) => category === "security"),
+      advisories: advisories.map((finding) => ({ ...finding, reviewedAt: reviewed[reviewKey(finding)] || null,
+        lab: "Laboratory reproduction not supported", targetVerification: "Unverified" })),
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "rankr-validation-report.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  return (
+    <section className="card sec-card">
+      <div className="card-head">
+        <h3>Vulnerability Verification &amp; Docker Lab</h3>
+        <button type="button" className="btn btn-secondary" onClick={exportReport}>Export Validation Report</button>
+      </div>
+      <InfoRow k="Docker CLI" v={docker?.available === true ? "Available" : docker?.available === false ? "Unavailable" : "Unknown"} />
+      <InfoRow k="Docker daemon" v={docker?.daemon || "Unknown"} />
+      <p className="muted">Laboratory reproduction not supported. No reproduction fixture is registered for these audit findings.</p>
+      {advisories.length === 0 && <p className="muted">No advisory candidates found in the available rules.</p>}
+      {advisories.map((finding) => (
+        <details key={finding.cve}>
+          <summary>Investigate Finding · {finding.cve} · {finding.name}</summary>
+          <InfoRow k="Severity" v={finding.severity} />
+          <InfoRow k="Confidence" v={finding.confidence} />
+          <InfoRow k="Supporting evidence" v={finding.evidence} />
+          <InfoRow k="Advisory applicability" v={finding.applicability} />
+          <InfoRow k="Required prerequisites" v={finding.prerequisites} />
+          <InfoRow k="Laboratory reproduction" v="Laboratory reproduction not supported" />
+          <InfoRow k="Target verification" v="Unverified" />
+          <InfoRow k="Recommended remediation" v={finding.remediation} />
+          <a className="btn btn-secondary" href={finding.reference} target="_blank" rel="noreferrer"
+            onClick={() => review(finding)}>Check CVE Applicability</a>
+          {reviewed[reviewKey(finding)] && <p className="muted">Advisory opened {new Date(reviewed[reviewKey(finding)]).toLocaleString()}.</p>}
+        </details>
+      ))}
+    </section>
   );
 }

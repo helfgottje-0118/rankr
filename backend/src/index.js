@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import express from "express";
 import { bountyRouter } from "./bounty.js";
 import cors from "cors";
@@ -34,6 +35,17 @@ function hostOf(url) {
 
 app.get("/api/health", (req, res) => {
   res.json({ ok: true, name: "Rankr" });
+});
+
+app.get("/api/audit/docker-status", (req, res) => {
+  execFile("docker", ["version", "--format", "{{.Server.Version}}"], { timeout: 2000, maxBuffer: 4096 },
+    (error, stdout) => {
+      const version = error ? "" : stdout.trim();
+      res.json({
+        available: error?.code === "ENOENT" ? false : error?.code === "EACCES" ? null : true,
+        daemon: version ? "Reachable" : error?.code === "ENOENT" ? "Unavailable" : "Unreachable or access denied",
+      });
+    });
 });
 
 app.post("/api/audit", async (req, res) => {
@@ -313,6 +325,8 @@ app.post("/api/hunt", async (req, res) => {
         recommended: a.recommended,
         score: a.score,
         verdict: a.verdict,
+        statusCode: a.statusCode,
+        siteSecurity: a.siteSecurity,
         cms: a.cms || "",
         cmsVersion: a.cmsVersion || "",
         hackRisk: a.hackRisk || { level: "n/a", factors: [], cms: "", cmsVersion: "" },
@@ -375,7 +389,7 @@ app.post("/api/crm/push", async (req, res) => {
       notes: [
         `Rankr Lead Score: ${lead.score !== null ? lead.score : 'N/A'}/100 (${lead.verdict || ''})`,
         lead.cms ? `CMS: ${lead.cms.toUpperCase()} ${lead.cmsVersion || ''}` : '',
-        lead.hackRisk?.level ? `Hack Risk: ${lead.hackRisk.level.toUpperCase()} (${(lead.hackRisk.factors || []).join(', ')})` : '',
+        lead.hackRisk?.level ? `Security hardening: ${lead.hackRisk.level.toUpperCase()} (${(lead.hackRisk.factors || []).join(', ')})` : '',
         Array.isArray(lead.topIssues) && lead.topIssues.length ? `Top Issues: ${lead.topIssues.join(' | ')}` : '',
         lead.query ? `Search Query: ${lead.query}` : '',
         `Audited at: ${lead.checkedAt || new Date().toISOString()}`,

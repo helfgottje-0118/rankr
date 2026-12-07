@@ -63,9 +63,33 @@ Enter any URL. Rankr loads it in headless Chromium, then:
 3. Runs an in-page script (`inpage.js`) to extract viewport meta, tap target
    sizes, fixed/sticky bars, horizontal overflow, CTA presence, hero copy,
    image counts, font and framework fingerprints, popups, social links
-4. Probes for CMS fingerprints, security headers, exposed login and XML-RPC
-   endpoints, and known CVEs for the detected version
+4. Collects CMS and PHP fingerprints, security headers, WordPress endpoint
+   observations, and potential PHP advisories
 5. Scores seven categories, then combines them into one 0–100 number
+
+### Review security findings
+
+Open **Audit a site**, or open a lead's audit from **Find leads**. Both Fast
+View and Full Audit show **Security** and **Vulnerability Verification &
+Docker Lab**. Screenshots are optional for reviewing security evidence.
+
+- **Security** shows the platform, CMS, PHP detection, and the evidence behind
+  each result. Public headers can advertise a PHP version. WordPress alone
+  indicates likely PHP with an unknown version. PHP support status reflects
+  the upstream release branch.
+- **Investigate Finding** expands the advisory evidence, prerequisites, and
+  remediation. **Check CVE Applicability** opens the advisory and records the
+  review time in the current browser. The curated Site Audit rule currently
+  covers CVE-2024-4577. A matching banner leaves target verification unverified.
+- **Export Validation Report** downloads a JSON record of the audit evidence
+  and advisory review. The audit checks Docker CLI and daemon availability.
+  Container lifecycle controls and audit-linked reproduction are unavailable.
+  The standalone [PHP 8 negative control](lab/php-negative-control/README.md)
+  checks secure runtime behavior in isolation.
+
+Build with `npm --prefix frontend run build` and run the backend tests with
+`npm --prefix backend test`. See the quick start above for dependency
+installation, Chromium, and server startup.
 
 ### The score
 
@@ -124,11 +148,9 @@ just an address — pulling emails and phone numbers, discarding role addresses
 page titles to guess who the owner is. WHOIS fills in registrant details when
 the site doesn't publish them.
 
-`message.js` then drafts the outreach from the audit itself. It reads the real
-findings and writes about them — including, when a site has known exploitable
-CVEs, a plain-language note on what an attacker could actually do with it
-(credential brute-force, admin enumeration, clickjacking, and so on). Three
-randomized variants so you're not sending identical mail all day.
+`message.js` drafts outreach from the audit's observed findings and offers
+three wording variants. Security observations describe the controls seen
+during the audit.
 
 ---
 
@@ -138,6 +160,7 @@ randomized variants so you're not sending identical mail all day.
 |---|---|---|
 | `GET` | `/api/health` | Liveness check |
 | `POST` | `/api/audit` | Audit one URL, returns full JSON + screenshots |
+| `GET` | `/api/audit/docker-status` | Check Docker CLI and daemon availability |
 | `POST` | `/api/render` | Screenshots only (desktop + mobile), no scoring |
 | `POST` | `/api/search` | Single query across all engines |
 | `POST` | `/api/hunt` | Full pipeline: query → search → audit → scored leads |
@@ -206,7 +229,8 @@ curl -X POST localhost:3002/api/audit -H 'content-type: application/json' \
 backend/
   src/
     index.js     Express app, all routes, the hunt pipeline, demo site
-    audit.js     Playwright crawl, in-page analysis, scoring, CMS/CVE detection
+    audit.js     Playwright crawl, in-page analysis, scoring, and evidence collection
+    site-security.js  Passive PHP detection and curated advisory matching
     inpage.js    Script injected into the page to collect DOM signals
     search.js    Multi-engine search (Google, DDG, Bing, Brave) + result filtering
     contact.js   Owner/email/phone extraction, WHOIS
@@ -235,8 +259,8 @@ demo/            Insecure WordPress fixture + writeup
 - **Scores are opinionated, not a standard.** The weights and the severity
   penalty are tuned to find weak small-business sites. They are not a
   Lighthouse score and shouldn't be presented to a client as one.
-- **CVE matching is version-string based.** A site reporting an old WP version
-  is flagged whether or not it's actually exploitable. It's a lead signal.
+- **Advisory matches are leads for review.** Verify the installed runtime, vendor
+  patches, and configuration before deciding whether an advisory applies.
 - **Playwright's Chromium is shared and reused** across audits via a cached
   browser instance, with a fresh context per request.
 

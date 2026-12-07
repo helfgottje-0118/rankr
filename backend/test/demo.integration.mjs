@@ -109,7 +109,7 @@ test("Rankr keeps security probes inside the remediated fixture", async () => {
   });
   assert.equal(response.status, 200);
   const audit = await response.json();
-  assert.deepEqual(audit.hackRisk?.factors, ["served over plain HTTP"]);
+  assert.deepEqual(audit.hackRisk?.factors, ["Site does not use HTTPS"]);
   assert.equal(audit.cms || "", "");
   assert.equal(audit.findings.some((f) => /wp-login|xmlrpc|usernames|debug\.log/i.test(f.message)), false);
 });
