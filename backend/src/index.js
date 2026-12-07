@@ -1,4 +1,5 @@
 import express from "express";
+import { bountyRouter } from "./bounty.js";
 import cors from "cors";
 import { fileURLToPath } from "url";
 import { auditWebsite, renderPreview } from "./audit.js";
@@ -9,6 +10,17 @@ import { searchWeb } from "./search.js";
 
 const app = express();
 app.disable("x-powered-by");
+app.disable("x-powered-by");
+app.use("/api/bounty", bountyRouter({
+  token: process.env.RANKR_BOUNTY_TOKEN,
+  directory: process.env.RANKR_BOUNTY_DIR || ".rankr-bounty",
+}));
+if (process.env.RANKR_BOUNTY_ONLY === "1") {
+  app.use((req, res, next) => {
+    if (req.method === "GET" && req.path === "/api/health") return next();
+    res.status(404).end();
+  });
+}
 app.use(cors());
 app.use(express.json({ limit: "25mb" }));
 app.use(express.urlencoded({ extended: false }));
@@ -550,9 +562,18 @@ app.use("/demo", express.static(fileURLToPath(new URL("../../demo", import.meta.
 
 const frontendDist = fileURLToPath(new URL("../../frontend/dist", import.meta.url));
 app.use(express.static(frontendDist));
-app.get("*", (req, res) => res.sendFile(`${frontendDist}/index.html`));
+app.get("*", (req, res, next) => {
+  if (!req.accepts("html")) return res.sendStatus(404);
+  res.sendFile(`${frontendDist}/index.html`, error => {
+    if (!error) return;
+    if (error.code !== "ENOENT" || res.headersSent) return next(error);
+    res.status(503).type("text").send(
+      "Rankr frontend is not built. Run npm install and npm run build in frontend/, or open http://127.0.0.1:5174 if the Vite dev server is running."
+    );
+  });
+});
 
 const PORT = process.env.PORT || 3002;
-app.listen(PORT, () => {
+app.listen(PORT, process.env.RANKR_BIND_HOST, () => {
   console.log(`Rankr backend running on http://localhost:${PORT}`);
 });

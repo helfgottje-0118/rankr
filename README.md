@@ -12,25 +12,38 @@ you — and Rankr finds them, proves it, and writes the email.
 
 ## Quick start
 
-Two servers, run them in separate terminals.
+If you already have a Rankr checkout, open Terminal in it and switch to V4.
 
-```bash
-# 1. Backend (Express + Playwright) — port 3002
-cd backend
-npm install
-npx playwright install chromium   # required once, downloads the browser
-npm start
-
-# 2. Frontend (Vite + React) — port 5174
-cd frontend
-npm install
-npm run dev
+```sh
+git fetch origin && git switch feature/rankr-vulnerability-lab-v4
 ```
 
-Open http://localhost:5174. The Vite dev server proxies `/api` to
-`http://localhost:3002`, so there is nothing else to configure.
+For a fresh checkout, use this block instead.
 
-Build the frontend for production with `npm run build` (output in `dist/`).
+```sh
+git clone --branch feature/rankr-vulnerability-lab-v4 https://github.com/helfgottje-0118/rankr.git rankr-v4 &&
+  cd rankr-v4
+```
+
+Run this block from the V4 checkout. It installs dependencies, builds the
+frontend, and starts a single server on port 3002.
+
+```sh
+rankr_root="$(git rev-parse --show-toplevel)" &&
+  cd "$rankr_root/frontend" &&
+  npm ci &&
+  npm run build &&
+  cd "$rankr_root/backend" &&
+  npm ci &&
+  npx playwright install chromium &&
+  export RANKR_BOUNTY_TOKEN="$(openssl rand -hex 32)" &&
+  printf '%s\n' "$RANKR_BOUNTY_TOKEN" &&
+  RANKR_BIND_HOST=127.0.0.1 npm start
+```
+
+Open [Rankr on port 3002](http://127.0.0.1:3002). Use the printed token for
+the Bug Bounty tab and keep it private. Leave the Terminal running while
+you use Rankr. Press Control-C to stop the server.
 
 ### Requirements
 
@@ -237,3 +250,54 @@ tell a prospect honestly what they're exposed to.
 
 Don't use this to break into anything, and don't point the scanner at
 infrastructure you don't own or have permission to test.
+
+## Rankr V4 Bug Bounty workspace
+
+V4 adds advisory applicability review to the Bug Bounty tab. Each review records the software version and its provenance, the advisory prerequisites, missing evidence, and the target verification status. Markdown, HTML, and JSON finding reports include the investigation.
+
+### Start the workspace
+
+Follow [Quick start](#quick-start) and open [Rankr on port 3002](http://127.0.0.1:3002). Select **Bug Bounty** and enter the token printed by the backend.
+
+For frontend development, run the following in a second Terminal opened
+inside your V4 checkout. Keep the backend running on port 3002.
+
+```sh
+rankr_root="$(git rev-parse --show-toplevel)" &&
+  cd "$rankr_root/frontend" &&
+  npm run dev -- --host 127.0.0.1 --strictPort
+```
+
+Open [Vite on port 5174](http://127.0.0.1:5174) for live frontend changes.
+See [workspace deployment](BOUNTY.md) for the workspace-only configuration.
+
+### Investigate a finding
+
+1. Record the program policy and its exact in-scope origins.
+2. Record a finding with its category, evidence, and CVE ID when available.
+3. Open the finding and select **Investigate vulnerability**.
+4. Enter the software product, version, and evidence source. Use **Header or public marker** for clues such as `X-Powered-By`. Use **Verified runtime inventory** for an attributed runtime record.
+5. Select **Check advisory applicability**, review the conclusion and missing evidence, then download the finding report in your preferred format.
+
+The current curated rule covers **CVE-2007-3205**. Verified PHP 8.5.13 inventory yields **Patched or mitigated** because PHP made the `parse_str` result argument mandatory in 8.0. Header-only evidence yields **Insufficient evidence**. Other categories use manual advisory and prerequisite review. [PHP manual](https://www.php.net/manual/en/function.parse-str.php) · [NVD advisory](https://nvd.nist.gov/vuln/detail/CVE-2007-3205)
+
+### Run the PHP Docker negative control
+
+Use Docker Engine with Compose V2 and review the fixture before starting it. From the repository root, run:
+
+```sh
+cd lab/php-negative-control
+docker pull php:8.5.13-cli
+docker compose build
+docker compose run --rm --no-deps php-negative-control
+```
+
+The test runs without container network access or published ports. A passing JSON record includes `"result":"pass"` and the observed PHP version. The result applies to the fixture runtime. Run `docker compose down --remove-orphans` from the lab directory to clean up remaining Compose resources. See the [lab README](lab/php-negative-control/README.md) for the host-PHP option and isolation details.
+
+### Run the applicability regressions
+
+From the repository root, run `cd backend && node --test test/investigation.mjs`. Run `npm test` from the same directory for the full backend suite, including the legacy browser test, which requires Playwright Chromium.
+
+The latest V4 checkpoint passed the frontend build and 13 of 14 backend tests. Chromium startup was blocked by the development sandbox. The negative control passed on host PHP 8.4.8. The PHP 8.5.13 Docker run remains unverified.
+
+Automatic advisory retrieval, broader curated coverage, and dashboard-managed Docker execution remain open. See the [deployment and coverage notes](BOUNTY.md) for details.

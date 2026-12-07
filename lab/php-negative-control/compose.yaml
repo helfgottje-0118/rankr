@@ -1,0 +1,17 @@
+services:
+  php-negative-control:
+    build:
+      context: .
+      network: none
+    image: rankr-php-negative-control:local
+    network_mode: none
+    user: "65534:65534"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    pids_limit: 32
+    mem_limit: 64m
+    cpus: 0.50
+    stop_grace_period: 2s

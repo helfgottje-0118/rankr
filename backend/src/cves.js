@@ -39,16 +39,13 @@ export function cvssInfo(cvss) {
   return { level: "low", label: "LOW", color: "#389e0d" };
 }
 
-export function matchCVEs({ cms, cmsVersion, wpSignals = {} }) {
+export function matchCVEs({ cms, cmsVersion }) {
   if (cms !== "wordpress") return { cves: [], max: null, version: cmsVersion || "" };
   const out = [];
   for (const cve of WORDPRESS_CVES) {
     if (!verLt(cmsVersion, cve.patched)) continue;
     const info = cvssInfo(cve.cvss);
-    let exploitable = null;
-    if (cve.rce && (wpSignals.usersOpen || (wpSignals.xmlrpcOpen && wpSignals.loginOpen))) exploitable = "remote code execution";
-    else if (!wpSignals.usersOpen && !wpSignals.xmlrpcOpen && (cve.rce || cve.title.includes("injection")) && wpSignals.loginOpen) exploitable = "requires login window to be reachable";
-    out.push({ ...cve, ...info, exploitable });
+    out.push({ ...cve, ...info, exploitable: null });
   }
   out.sort((a, b) => b.cvss - a.cvss);
   const max = out.length ? { cvss: out[0].cvss, ...cvssInfo(out[0].cvss), count: out.length, top: out.slice(0, 3).map((c) => c.id) } : null;
