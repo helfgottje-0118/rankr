@@ -1,3 +1,4 @@
+import { siteSecurity } from "./site-security.js";
 import { chromium } from "playwright";
 import { INPAGE_SCRIPT } from "./inpage.js";
 import { mkdtempSync, readFileSync } from "fs";
@@ -190,6 +191,7 @@ async function renderSite(url, timeoutMs, captureScreens = true) {
 
     out.finalUrl = page.url() || normalized;
     out.statusCode = response ? response.status() : null;
+    out.pageHeaders = response ? await response.allHeaders().catch(() => ({})) : {};
     try { out.desktop = await page.evaluate(`(${INPAGE_SCRIPT})()`); } catch { out.desktop = {}; }
 
     if (captureScreens) {
@@ -223,7 +225,7 @@ async function probeSecurity(normalized) {
     // cannot bleed into the vulnerable fixture on the same demo origin.
     const probeBase = target.pathname.startsWith("/fixed") ? `${origin}/fixed` : origin;
     const probes = [
-      ["origin", target.pathname.startsWith("/fixed") ? `${probeBase}/` : origin],
+      ["origin", normalized],
       ["login", `${probeBase}/wp-login.php`],
       ["xmlrpc", `${probeBase}/xmlrpc.php`],
       ["users", `${probeBase}/wp-json/wp/v2/users`],
@@ -256,12 +258,15 @@ async function probeSecurity(normalized) {
       const r = s.value;
       const h = r.headers;
       out.headers[r.k] = r.status;
-      out.server = out.server || h.server || "";
-      out.xPowered = out.xPowered || h["x-powered-by"] || "";
-      out.xFrameOptions = out.xFrameOptions || !!h["x-frame-options"];
-      out.xXss = out.xXss || !!h["x-xss-protection"];
-      out.csp = out.csp || !!h["content-security-policy"];
-      out.hsts = out.hsts || !!h["strict-transport-security"];
+      if (r.k === "origin") {
+        out.pageHeaders = h;
+        const tags = r.body.match(/<meta\s[^>]*>/gi) || [];
+        for (const tag of tags) {
+          if (!/\bname\s*=\s*["']generator["']/i.test(tag)) continue;
+          out.generator = tag.match(/\bcontent\s*=\s*(["'])(.*?)\1/i)?.[2] || "";
+          break;
+        }
+      }
 
       // 1. Login open: must be HTTP 200 (NOT redirect) and contain actual WordPress login form markers
       if (r.k === "login" && r.status === 200) {
@@ -344,7 +349,7 @@ function analyze(url, rendered, sec = {}) {
 
   if (status !== null && status >= 500) add("reliability", 40, `Server error: HTTP ${status}`);
   else if (status !== null && status >= 400) add("reliability", 30, `Client error: HTTP ${status}`);
-  if (finalUrl.startsWith("http://")) add("security", 25, "Site does not use HTTPS");
+  if ((status !== null || sec.headers.origin === 200) && finalUrl.startsWith("http://")) add("security", 25, "Site does not use HTTPS");
 
   if (!desktop.title) add("seo", 12, "Missing page title");
   else if (String(desktop.title).length < 10) add("seo", 6, "Very short page title");
@@ -373,35 +378,35 @@ function analyze(url, rendered, sec = {}) {
 
   if ((desktop.socialLinks || 0) === 0) add("marketing", 4, "No social profile links found");
 
-  const probeOk = typeof sec.headers.origin === "number";
-  const desktopCms = String(desktop.cmsName || "");
-  const wpByProbe = Boolean(sec.wpSignals && (sec.wpSignals.xmlrpcOpen || sec.wpSignals.readmeOpen || sec.wpSignals.loginOpen || sec.wpSignals.usersOpen));
+  const headers = status === null ? sec.pageHeaders || {} : rendered.pageHeaders || {};
+  const probeOk = status !== null || (sec.headers.origin >= 200 && sec.headers.origin < 300);
+  const sameOrigin = new URL(finalUrl).origin === new URL(normalizeUrl(url)).origin;
+  const wpSignals = sameOrigin ? sec.wpSignals : {};
+  const cmsGenerator = String(desktop.cmsGenerator || (status === null ? sec.generator : "") || "").trim();
+  const generatorCms = /^(wordpress|drupal|joomla|shopify)\b/i.exec(cmsGenerator)?.[1]?.toLowerCase();
+  const desktopCms = String(desktop.cmsName || generatorCms || "");
+  const wpByProbe = Boolean(wpSignals && (wpSignals.readmeOpen || wpSignals.loginOpen || wpSignals.usersOpen));
   const cms = desktopCms || (wpByProbe ? "wordpress" : "");
-  const cmsGenerator = String(desktop.cmsGenerator || "").trim();
-  const cmsVersion = cmsGenerator.match(/wordpress\s*(\d[\d.]*)|drupal\s*(\d[\d.]*)|joomla!?\s*(\d[\d.]*)/i)?.[0]?.match(/\d[\d.]*/)?.[0] || (sec.wpSignals && sec.wpSignals.wpVersion) || "";
+  const cmsVersion = cmsGenerator.match(/(?:wordpress|drupal|joomla!?)\s+(\d+(?:\.\d+)*)/i)?.[1] || (cms === "wordpress" ? wpSignals.wpVersion : "") || "";
 
   if (cms === "wordpress") {
-    if (sec.wpSignals.loginOpen) add("security", 14, "WordPress login exposed at /wp-login.php");
-    if (sec.wpSignals.xmlrpcOpen) add("security", 12, "/xmlrpc.php is open — a known WordPress brute-force & DDoS vector");
-    if (sec.wpSignals.usersOpen) add("security", 20, "/wp-json/wp/v2/users exposes admin usernames for brute-forcing");
-    if (sec.wpSignals.readmeOpen) add("security", 8, `readme.html discloses the WordPress version${cmsVersion ? ` (${cmsVersion})` : ""}`);
+    if (wpSignals.usersOpen) add("security", 20, "/wp-json/wp/v2/users returns public user profile identifiers");
+    if (wpSignals.readmeOpen) add("security", 8, `readme.html discloses the WordPress version${cmsVersion ? ` (${cmsVersion})` : ""}`);
   }
   if (probeOk) {
-    if (sec.server) add("security", 3, `Web server reveals its identity (${sec.server})`);
-    if (sec.xPowered) add("security", 4, `Stack disclosed via headers (${sec.xPowered})`);
-    if (!sec.xFrameOptions) add("security", 8, "Missing X-Frame-Options / CSP frame-ancestors header (clickjacking risk)");
-    if (!sec.csp) add("security", 5, "Missing Content-Security-Policy header");
-    if (!sec.hsts) add("security", 5, "Missing Strict-Transport-Security (HSTS) header");
+    if (headers.server) add("security", 3, `Web server reveals its identity (${headers.server})`);
+    if (headers["x-powered-by"]) add("security", 4, `Stack disclosed via headers (${headers["x-powered-by"]})`);
+    if (!(headers["x-frame-options"] || /(?:^|;)\s*frame-ancestors\s/i.test(headers["content-security-policy"] || ""))) add("security", 8, "Missing X-Frame-Options / CSP frame-ancestors header");
+    if (!headers["content-security-policy"]) add("security", 5, "Missing Content-Security-Policy header");
+    if (finalUrl.startsWith("https:") && !headers["strict-transport-security"]) add("security", 5, "Missing Strict-Transport-Security (HSTS) header");
   }
 
-  const hackRisk = (() => {
-    if (/^http:/.test(finalUrl)) return { level: "high", factors: ["served over plain HTTP"], cms, cmsVersion };
-    if (sec.wpSignals.usersOpen) return { level: "high", factors: ["admin user enumeration open"], cms, cmsVersion };
-    if (sec.wpSignals.xmlrpcOpen && sec.wpSignals.loginOpen) return { level: "high", factors: ["xmlrpc + login exposed"], cms, cmsVersion };
-    if (cms === "wordpress") return { level: "medium", factors: ["WordPress attack surface"], cms, cmsVersion };
-    if (probeOk && (!sec.xFrameOptions || !sec.csp)) return { level: "medium", factors: ["missing security headers"], cms, cmsVersion };
-    return { level: "low", factors: ["no common exposures detected"], cms, cmsVersion };
-  })();
+  const factors = findings.filter(({ category }) => category === "security").map(({ message }) => message);
+  const hackRisk = { level: probeOk ? (factors.length ? "medium" : "low") : "n/a", factors, cms, cmsVersion };
+  const security = siteSecurity({
+    headers, cms, cmsVersion, wp: wpSignals, observed: probeOk,
+    conflict: Boolean(desktopCms && desktopCms !== "wordpress" && wpByProbe),
+  });
 
   if (!desktop.viewportContent) add("mobile", 18, "Missing mobile viewport meta tag");
   else if (!desktop.hasResponsiveViewport) add("mobile", 10, "Viewport may not be configured for responsive mobile width");
@@ -600,18 +605,21 @@ function analyze(url, rendered, sec = {}) {
     whyItScoredHigh: why_it_scored_high,
     confidenceScore: confidence_score,
     issuesFoundCount: issueCount,
-    analysisMode: "browser_rendered",
+    analysisMode: status === null && probeOk ? "http_only" : "browser_rendered",
     scores: { design: scoreFor(design_score), mobile: scoreFor(mobile_score), ux: scoreFor(ux_score), performance: scoreFor(performance_score), trust: scoreFor(trust_score), conversion: scoreFor(conversion_score), security: scoreFor(security_score) },
     cms,
     cmsVersion,
     hackRisk,
-    rawScore: raw_score,
-    weightedScore: weighted_score,
+    siteSecurity: security,
+    rawScore: status === null ? null : raw_score,
+    weightedScore: status === null ? null : weighted_score,
     leadBoost: lead_boost,
-    score: finalScore,
-    verdict: classify(finalScore),
-    recommended,
-    recommendationReason: recommendation_reason,
+    score: status === null ? null : finalScore,
+    verdict: status === null ? (probeOk ? "HTTP evidence only" : "Unreachable") : classify(finalScore),
+    recommended: status !== null && recommended,
+    recommendationReason: status === null
+      ? (probeOk ? "Security observations come from public HTTP responses." : "No usable page response was received.")
+      : recommendation_reason,
     findings,
     checkedAt: new Date().toISOString(),
   };
@@ -635,7 +643,9 @@ export async function auditWebsite(url, options = {}) {
   try {
     const normalized = normalizeUrl(url);
     const [rendered, sec] = await Promise.all([
-      renderSite(url, options.timeoutMs || 15000, options.captureScreens !== false),
+      renderSite(url, options.timeoutMs || 15000, options.captureScreens !== false).catch((error) => ({
+        statusCode: null, finalUrl: normalized, loadError: error.message,
+      })),
       probeSecurity(normalized),
     ]);
     return analyze(url, rendered, sec);

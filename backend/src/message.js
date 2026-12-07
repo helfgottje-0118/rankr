@@ -5,53 +5,9 @@ const FINDING_LINES = (audit) => {
   return top.map((f) => `- ${f.message}`).join("\n");
 };
 
-const ATTACK_RULES = [
-  { re: /xmlrpc/i, types: ["DDoS amplification", "credential brute-force"] },
-  { re: /wp-login|login exposed/i, types: ["password brute-force", "account takeover"] },
-  { re: /wp-json[\s\S]*users|user enumeration|username/i, types: ["admin account enumeration", "targeted phishing", "ransomware entry point"] },
-  { re: /plain http|does not use https/i, types: ["on-path interception", "credential theft"] },
-  { re: /x-frame-options|frame-ancestors|clickjacking/i, types: ["clickjacking"] },
-  { re: /content-security-policy/i, types: ["cross-site scripting (XSS)", "malware injection"] },
-  { re: /strict-transport|hsts/i, types: ["protocol downgrade", "session hijack"] },
-  { re: /server reveals|stack disclosed|x-powered/i, types: ["targeted exploit intel"] },
-];
-
-function attackTypes(audit) {
-  const seen = new Set();
-  const add = (t) => t && seen.add(t);
-  const secFindings = (audit.findings || []).filter((f) => f.category === "security");
-  const haystack = [...secFindings.map((f) => f.message), ...((audit.hackRisk && audit.hackRisk.factors) || [])].join(" | ");
-  for (const rule of ATTACK_RULES) if (rule.re.test(haystack)) rule.types.forEach(add);
-  if (audit.cms === "wordpress") {
-    add("malware & SEO spam");
-    if ((audit.hackRisk && audit.hackRisk.level) === "high") add("defacement / ransomware");
-  }
-  return [...seen];
-}
-
-const SEC_LINES = (audit) => {
-  const lines = [];
-  const risk = audit.hackRisk && audit.hackRisk.level;
-  const factors = (audit.hackRisk && audit.hackRisk.factors) || [];
-  const cms = audit.cms ? String(audit.cms) : "";
-  const cmsTag = cms.toUpperCase() + (audit.cmsVersion ? ` ${audit.cmsVersion}` : "");
-  if (risk === "high") {
-    lines.push(`- Right now your site has a HIGH security risk${cms ? ` (it runs ${cmsTag})` : ""} — ${(factors.slice(0, 2).join(", ")) || "several exposed endpoints"}. This is how business sites get defaced or taken down, and it's the first thing people check before doing business with you.`);
-  } else if (risk === "medium") {
-    lines.push(`- There are a few security gaps worth closing${factors.length ? ` (${factors.join(", ")})` : ""}${cms ? ` — including on your ${cmsTag} install` : ""}.`);
-  }
-  if (cms === "wordpress") {
-    lines.push(`- WordPress sites are a top target for hackers — up-to-date core, plugins, and login protection make a real difference.`);
-  }
-  const attacks = attackTypes(audit);
-  if (attacks.length) {
-    lines.push(`- Attackers could try: ${attacks.join(", ")} — all of this is stoppable once you patch the exposed pieces.`);
-  }
-  if (risk === "high" || risk === "medium") {
-    lines.push(`- The fastest fix (free): put the site behind Cloudflare — it hides the admin login, blocks XML-RPC floods, absorbs DDoS before it hits your host, and adds free HTTPS. I can set this up for you.`);
-  }
-  return lines;
-};
+const SEC_LINES = (audit) => (audit.findings || [])
+  .filter((finding) => finding.category === "security")
+  .map((finding) => `- Security observation: ${finding.message}`);
 
 const PAIN_LINES = (audit) => {
   const sec = SEC_LINES(audit);
