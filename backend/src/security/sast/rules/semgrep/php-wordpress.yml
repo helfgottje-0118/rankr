@@ -1,0 +1,213 @@
+rules:
+  - id: wp-sqli-wpdb-unprepared
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: User input flows into a $wpdb query without $wpdb->prepare() (SQL injection).
+    metadata:
+      cwe: "CWE-89: SQL Injection"
+      rankr_category: sqli
+      rankr_severity: high
+      confidence: HIGH
+      remediation: Use $wpdb->prepare() with %d/%s placeholders.
+    pattern-sources:
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+          - pattern: $_SERVER['HTTP_USER_AGENT']
+          - pattern: $REQ->get_param(...)
+          - pattern: $REQ->get_params()
+          - pattern: $REQ->get_json_params()
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: $WPDB->prepare(...)
+          - pattern: intval(...)
+          - pattern: absint(...)
+          - pattern: (int) $X
+          - pattern: esc_sql(...)
+          - pattern: sanitize_key(...)
+          - pattern: floatval(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $WPDB->query($SQL, ...)
+              - pattern: $WPDB->get_results($SQL, ...)
+              - pattern: $WPDB->get_row($SQL, ...)
+              - pattern: $WPDB->get_var($SQL, ...)
+              - pattern: $WPDB->get_col($SQL, ...)
+              - pattern: mysqli_query($C, $SQL, ...)
+              - pattern: $PDO->query($SQL, ...)
+          - focus-metavariable: $SQL
+
+  - id: php-xss-echo-unescaped
+    mode: taint
+    languages: [php]
+    severity: WARNING
+    message: User input is echoed without output escaping (reflected/stored XSS).
+    metadata:
+      cwe: "CWE-79: Cross-site Scripting"
+      rankr_category: xss
+      rankr_severity: medium
+      confidence: HIGH
+      remediation: Escape with esc_html()/esc_attr()/esc_url() or htmlspecialchars().
+    pattern-sources:
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+          - pattern: $_SERVER['PHP_SELF']
+          - pattern: $_SERVER['REQUEST_URI']
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: esc_html(...)
+          - pattern: esc_attr(...)
+          - pattern: esc_url(...)
+          - pattern: esc_js(...)
+          - pattern: esc_textarea(...)
+          - pattern: wp_kses(...)
+          - pattern: wp_kses_post(...)
+          - pattern: htmlspecialchars(...)
+          - pattern: htmlentities(...)
+          - pattern: sanitize_text_field(...)
+          - pattern: intval(...)
+          - pattern: absint(...)
+          - pattern: (int) $X
+          - pattern: strip_tags(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: echo ...;
+          - pattern: print(...)
+          - pattern: printf(...)
+          - pattern: die(...)
+          - pattern: exit(...)
+
+  - id: php-command-injection
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: User input reaches a shell execution function (OS command injection).
+    metadata:
+      cwe: "CWE-78: OS Command Injection"
+      rankr_category: cmdi
+      rankr_severity: critical
+      confidence: HIGH
+    pattern-sources:
+      - pattern-either: [{pattern: $_GET}, {pattern: $_POST}, {pattern: $_REQUEST}, {pattern: $_COOKIE}, {pattern: $REQ->get_param(...)}]
+    pattern-sanitizers:
+      - pattern-either: [{pattern: escapeshellarg(...)}, {pattern: intval(...)}, {pattern: (int) $X}]
+    pattern-sinks:
+      - pattern-either:
+          - pattern: system(...)
+          - pattern: exec(...)
+          - pattern: shell_exec(...)
+          - pattern: passthru(...)
+          - pattern: popen(...)
+          - pattern: proc_open(...)
+
+  - id: php-path-traversal-file-access
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: User input controls a file path (path traversal / local file inclusion).
+    metadata:
+      cwe: "CWE-22: Path Traversal"
+      rankr_category: path-traversal
+      rankr_severity: high
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern-either: [{pattern: $_GET}, {pattern: $_POST}, {pattern: $_REQUEST}, {pattern: $_COOKIE}, {pattern: $REQ->get_param(...)}]
+    pattern-sanitizers:
+      - pattern-either: [{pattern: basename(...)}, {pattern: sanitize_file_name(...)}, {pattern: intval(...)}, {pattern: absint(...)}, {pattern: wp_basename(...)}]
+    pattern-sinks:
+      - pattern-either:
+          - pattern: include $X;
+          - pattern: include_once $X;
+          - pattern: require $X;
+          - pattern: require_once $X;
+          - pattern: file_get_contents(...)
+          - pattern: readfile(...)
+          - pattern: fopen(...)
+          - pattern: unlink(...)
+          - pattern: file_put_contents(...)
+          - pattern: file(...)
+
+  - id: php-object-injection-unserialize
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: User input is passed to unserialize() (PHP object injection).
+    metadata:
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      rankr_category: deserialization
+      rankr_severity: critical
+      confidence: HIGH
+    pattern-sources:
+      - pattern-either: [{pattern: $_GET}, {pattern: $_POST}, {pattern: $_REQUEST}, {pattern: $_COOKIE}, {pattern: $REQ->get_param(...)}]
+    pattern-sinks:
+      - patterns:
+          - pattern-either: [{pattern: unserialize($X)}, {pattern: maybe_unserialize($X)}]
+
+  - id: php-ssrf-remote-request
+    mode: taint
+    languages: [php]
+    severity: WARNING
+    message: User input controls the URL of a server-side request (SSRF). Use wp_safe_remote_get().
+    metadata:
+      cwe: "CWE-918: Server-Side Request Forgery"
+      rankr_category: ssrf
+      rankr_severity: high
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern-either: [{pattern: $_GET}, {pattern: $_POST}, {pattern: $_REQUEST}, {pattern: $REQ->get_param(...)}]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: wp_remote_get($U, ...)
+              - pattern: wp_remote_post($U, ...)
+              - pattern: wp_remote_request($U, ...)
+              - pattern: curl_init($U)
+              - pattern: curl_setopt($C, CURLOPT_URL, $U)
+              - pattern: file_get_contents($U, ...)
+          - focus-metavariable: $U
+
+  - id: wp-rest-route-public-permission-callback
+    languages: [php]
+    severity: WARNING
+    message: REST route registered with permission_callback => __return_true. Verify the endpoint is intended to be public and does not change state or expose private data.
+    metadata:
+      cwe: "CWE-862: Missing Authorization"
+      rankr_category: access-control
+      rankr_severity: medium
+      confidence: LOW
+    pattern-either:
+      - pattern: |
+          register_rest_route($NS, $R, [..., 'permission_callback' => '__return_true', ...]);
+      - pattern: |
+          register_rest_route($NS, $R, array(..., 'permission_callback' => '__return_true', ...));
+
+  - id: wp-file-upload-no-type-check
+    languages: [php]
+    severity: ERROR
+    message: Uploaded file moved with move_uploaded_file() and no visible type validation (wp_check_filetype_and_ext / extension allow-list).
+    metadata:
+      cwe: "CWE-434: Unrestricted Upload of File with Dangerous Type"
+      rankr_category: file-upload
+      rankr_severity: critical
+      confidence: MEDIUM
+    patterns:
+      - pattern: move_uploaded_file($TMP, $DEST)
+      - pattern-not-inside: |
+          if (<... wp_check_filetype_and_ext(...) ...>) { ... }
+      - pattern-not-inside: |
+          if (<... in_array(...) ...>) { ... }
+      - pattern-not-inside: |
+          $T = wp_check_filetype_and_ext(...);
+          ...
+      - pattern-not-inside: |
+          $T = wp_check_filetype(...);
+          ...
+      - pattern-not-inside: |
+          if (<... pathinfo(...) ...>) { ... }

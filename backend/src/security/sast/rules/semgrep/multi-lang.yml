@@ -1,0 +1,116 @@
+rules:
+  - id: python-sqli-format
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data formatted into a SQL string passed to execute().
+    metadata: {cwe: "CWE-89: SQL Injection", rankr_category: sqli, rankr_severity: high, confidence: HIGH}
+    pattern-sources:
+      - pattern-either: [{pattern: 'flask.request.$A'}, {pattern: 'request.$A.get(...)'}, {pattern: "request.$A[...]"}, {pattern: 'request.GET'}, {pattern: 'request.POST'}]
+    pattern-sanitizers:
+      - pattern-either: [{pattern: 'int(...)'}, {pattern: 'float(...)'}]
+    pattern-sinks:
+      - patterns:
+          - pattern-either: [{pattern: '$C.execute($Q, ...)'}, {pattern: '$C.executemany($Q, ...)'}, {pattern: '$M.objects.raw($Q, ...)'}]
+          - focus-metavariable: $Q
+  - id: python-command-injection
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data reaches a shell command.
+    metadata: {cwe: "CWE-78: OS Command Injection", rankr_category: cmdi, rankr_severity: critical, confidence: HIGH}
+    pattern-sources:
+      - pattern-either: [{pattern: 'flask.request.$A'}, {pattern: 'request.$A.get(...)'}, {pattern: "request.$A[...]"}]
+    pattern-sanitizers: [{pattern: 'shlex.quote(...)'}]
+    pattern-sinks:
+      - pattern-either: [{pattern: 'os.system(...)'}, {pattern: 'os.popen(...)'}, {pattern: "subprocess.$F(..., shell=True, ...)"}]
+  - id: python-unsafe-deserialization
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data deserialized with pickle/yaml.load.
+    metadata: {cwe: "CWE-502: Deserialization of Untrusted Data", rankr_category: deserialization, rankr_severity: critical, confidence: HIGH}
+    pattern-sources:
+      - pattern-either: [{pattern: 'flask.request.$A'}, {pattern: 'request.$A.get(...)'}, {pattern: "request.$A[...]"}, {pattern: 'request.data'}, {pattern: 'request.get_data(...)'}]
+    pattern-sinks:
+      - pattern-either: [{pattern: 'pickle.loads(...)'}, {pattern: 'pickle.load(...)'}, {pattern: 'yaml.load(...)'}, {pattern: 'marshal.loads(...)'}]
+  - id: js-express-sqli
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Express request data concatenated into a SQL query.
+    metadata: {cwe: "CWE-89: SQL Injection", rankr_category: sqli, rankr_severity: high, confidence: HIGH}
+    pattern-sources:
+      - pattern-either: [{pattern: '$REQ.query'}, {pattern: '$REQ.body'}, {pattern: '$REQ.params'}]
+    pattern-sanitizers:
+      - pattern-either: [{pattern: 'parseInt(...)'}, {pattern: 'Number(...)'}]
+    pattern-sinks:
+      - patterns:
+          - pattern-either: [{pattern: '$DB.query($Q, ...)'}, {pattern: '$DB.execute($Q, ...)'}, {pattern: '$DB.raw($Q, ...)'}]
+          - focus-metavariable: $Q
+          - pattern-either: [{pattern: "`...${...}...`"}, {pattern: '$A + $B'}]
+  - id: js-command-injection
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data reaches child_process.exec.
+    metadata: {cwe: "CWE-78: OS Command Injection", rankr_category: cmdi, rankr_severity: critical, confidence: HIGH}
+    pattern-sources:
+      - pattern-either: [{pattern: '$REQ.query'}, {pattern: '$REQ.body'}, {pattern: '$REQ.params'}]
+    pattern-sinks:
+      - pattern-either: [{pattern: 'exec(...)'}, {pattern: 'execSync(...)'}, {pattern: '$CP.exec(...)'}, {pattern: '$CP.execSync(...)'}]
+  - id: js-path-traversal
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data controls a file path.
+    metadata: {cwe: "CWE-22: Path Traversal", rankr_category: path-traversal, rankr_severity: high, confidence: MEDIUM}
+    pattern-sources:
+      - pattern-either: [{pattern: '$REQ.query'}, {pattern: '$REQ.body'}, {pattern: '$REQ.params'}]
+    pattern-sanitizers: [{pattern: 'path.basename(...)'}]
+    pattern-sinks:
+      - pattern-either: [{pattern: 'fs.readFile(...)'}, {pattern: 'fs.readFileSync(...)'}, {pattern: 'fs.createReadStream(...)'}, {pattern: '$RES.sendFile(...)'}, {pattern: '$RES.download(...)'}]
+  - id: go-sqli-concat
+    mode: taint
+    languages: [go]
+    severity: ERROR
+    message: HTTP request data concatenated into a SQL query.
+    metadata: {cwe: "CWE-89: SQL Injection", rankr_category: sqli, rankr_severity: high, confidence: HIGH}
+    pattern-sources:
+      - pattern-either: [{pattern: '($R *http.Request).URL.Query().Get(...)'}, {pattern: '($R *http.Request).FormValue(...)'}, {pattern: '($R *http.Request).PostFormValue(...)'}]
+    pattern-sanitizers: [{pattern: 'strconv.Atoi(...)'}]
+    pattern-sinks:
+      - patterns:
+          - pattern-either: [{pattern: '$DB.Query($Q, ...)'}, {pattern: '$DB.Exec($Q, ...)'}, {pattern: '$DB.QueryRow($Q, ...)'}]
+          - focus-metavariable: $Q
+  - id: java-sqli-concat
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: Servlet parameter concatenated into a JDBC query.
+    metadata: {cwe: "CWE-89: SQL Injection", rankr_category: sqli, rankr_severity: high, confidence: HIGH}
+    pattern-sources:
+      - pattern: (HttpServletRequest $R).getParameter(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either: [{pattern: '(Statement $S).executeQuery($Q)'}, {pattern: '(Statement $S).execute($Q)'}, {pattern: '(Statement $S).executeUpdate($Q)'}]
+          - focus-metavariable: $Q
+  - id: ruby-sqli-interpolation
+    languages: [ruby]
+    severity: ERROR
+    message: params interpolated into an ActiveRecord SQL fragment.
+    metadata: {cwe: "CWE-89: SQL Injection", rankr_category: sqli, rankr_severity: high, confidence: HIGH}
+    pattern-either:
+      - pattern: $M.where("...#{params[...]}...")
+      - pattern: $M.find_by_sql("...#{params[...]}...")
+  - id: c-format-string
+    languages: [c, cpp]
+    severity: ERROR
+    message: Non-constant printf format string.
+    metadata: {cwe: "CWE-134: Use of Externally-Controlled Format String", rankr_category: memory-safety, rankr_severity: high, confidence: MEDIUM}
+    patterns:
+      - pattern-either: [{pattern: 'printf($F)'}, {pattern: "fprintf($S, $F)"}, {pattern: "syslog($P, $F)"}]
+      - metavariable-pattern:
+          metavariable: $F
+          patterns:
+            - pattern-not: '"..."'
