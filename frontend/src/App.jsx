@@ -1,3 +1,4 @@
+import BountyWorkspace from "./components/BountyWorkspace.jsx";
 import { useState, useEffect } from "react";
 import ScoreGauge from "./components/ScoreGauge.jsx";
 
@@ -483,11 +484,15 @@ export default function App() {
           <button className={`tab ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")}>
             🔍 Audit a site
           </button>
+          <button className={`tab ${tab === "bounty" ? "active" : ""}`} onClick={() => setTab("bounty")}>
+            Bug Bounty
+          </button>
         </nav>
         <span className="tagline">US-wide lead hunter · website scorecard 0–100</span>
       </header>
 
       <main className="wrap">
+        {tab === "bounty" && <BountyWorkspace />}
         {tab === "hunt" && (
           <HuntPanel
             hunt={hunt}

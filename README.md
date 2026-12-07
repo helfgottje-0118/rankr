@@ -237,3 +237,7 @@ tell a prospect honestly what they're exposed to.
 
 Don't use this to break into anything, and don't point the scanner at
 infrastructure you don't own or have permission to test.
+
+## Bug Bounty workspace
+
+See [installation, deployment, and coverage](BOUNTY.md) for the separate V3 manual research workspace.
