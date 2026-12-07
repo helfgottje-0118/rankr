@@ -19,8 +19,8 @@ import process from "node:process";
 // Node's global fetch ignores HTTPS_PROXY unless this is set (Node >= 22.21).
 if (!process.env.NODE_USE_ENV_PROXY) process.env.NODE_USE_ENV_PROXY = "1";
 // Silence only the experimental EnvHttpProxyAgent notice; surface all other warnings.
-process.removeAllListeners("warning");
-process.on("warning", (w) => { if (!/EnvHttpProxyAgent|UNDICI-EHPA/.test(w.message + w.name)) console.warn(w.stack || w.message); });
+const _emitWarning = process.emitWarning.bind(process);
+process.emitWarning = (warning, ...rest) => { const s = String(warning) + " " + JSON.stringify(rest); if (/EnvHttpProxyAgent|UNDICI-EHPA/.test(s)) return; return _emitWarning(warning, ...rest); };
 
 const argv = process.argv.slice(2);
 const C = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m", mag: "\x1b[35m" };
