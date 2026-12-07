@@ -1,5 +1,6 @@
 import { chromium } from "playwright";
 import { INPAGE_SCRIPT } from "./inpage.js";
+import { classifyReachability } from "./geography.js";
 import { mkdtempSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -631,6 +632,20 @@ export async function renderPreview(url) {
   }
 }
 
+export function browserAuditFailure(error) {
+  const message = String(error?.message || error || "");
+  const firstLine = message.split("\n")[0].slice(0, 240);
+  if (error?.statusCode != null) return { ...classifyReachability(error), detail: firstLine };
+  const status = /NAME_NOT_RESOLVED|DNS/i.test(firstLine) ? "DNS failure" :
+    /CERT|TLS|SSL/i.test(firstLine) ? "TLS failure" :
+    /ERR_TOO_MANY_REDIRECTS|ERR_INVALID_REDIRECT/i.test(firstLine) ? "Redirect failure" :
+    /timeout|timed out/i.test(firstLine) ? "Audit timeout" :
+    /ERR_CONNECTION|ERR_ADDRESS/i.test(firstLine) ? "Connection failed" :
+    /browserType|page\.|browserContext/i.test(firstLine) ? "Browser rendering failure" : "Internal scanner exception";
+  const networkFailure = ["DNS failure", "TLS failure", "Connection failed", "Redirect failure"].includes(status);
+  return { status, reachable: networkFailure ? false : null, detail: firstLine };
+}
+
 export async function auditWebsite(url, options = {}) {
   try {
     const normalized = normalizeUrl(url);
@@ -638,15 +653,24 @@ export async function auditWebsite(url, options = {}) {
       renderSite(url, options.timeoutMs || 15000, options.captureScreens !== false),
       probeSecurity(normalized),
     ]);
-    return analyze(url, rendered, sec);
+    if (rendered.statusCode == null || rendered.statusCode >= 400) {
+      throw Object.assign(new Error(rendered.loadError || `HTTP ${rendered.statusCode}`), {
+        statusCode: rendered.statusCode, finalUrl: rendered.finalUrl,
+      });
+    }
+    return { ...analyze(url, rendered, sec), auditStatus: "Complete",
+      reachability: classifyReachability(rendered) };
   } catch (err) {
+    const reachability = browserAuditFailure(err);
     return {
       renderFailed: true,
       inputUrl: url,
-      finalUrl: "",
+      finalUrl: err.finalUrl || "",
+      auditStatus: "Failed",
+      reachability,
       url,
       domain: "",
-      statusCode: null,
+      statusCode: err.statusCode ?? null,
       title: "",
       businessName: (() => { try { return new URL(normalizeUrl(url)).hostname.replace(/^www\./, ""); } catch { return url; } })(),
       email: "",
@@ -663,7 +687,7 @@ export async function auditWebsite(url, options = {}) {
       pitchAngle: "site reliability and accessibility fix",
       fixSuggestion: "Verify the site can load consistently, then review the front-end experience.",
       whyItScoredHigh: "Could not render site",
-      confidenceScore: 85,
+      confidenceScore: 0,
       issuesFoundCount: 1,
       analysisMode: "browser_rendered",
       scores: { design: 0, mobile: 0, ux: 0, performance: 0, trust: 0, conversion: 0, security: 0 },
@@ -674,10 +698,10 @@ export async function auditWebsite(url, options = {}) {
       weightedScore: 0,
       leadBoost: 0,
       score: null,
-      verdict: "Unreachable",
+      verdict: reachability.status,
       recommended: false,
-      recommendationReason: `Could not render site: ${err.message}`,
-      findings: [{ category: "access", points: 80, message: `Could not render site: ${err.message}` }],
+      recommendationReason: `${reachability.status}: ${reachability.detail}`,
+      findings: [{ category: "access", points: 80, message: `${reachability.status}: ${reachability.detail}` }],
       checkedAt: new Date().toISOString(),
     };
   }

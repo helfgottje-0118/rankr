@@ -301,3 +301,7 @@ From the repository root, run `cd backend && node --test test/investigation.mjs`
 The latest V4 checkpoint passed the frontend build and 13 of 14 backend tests. Chromium startup was blocked by the development sandbox. The negative control passed on host PHP 8.4.8. The PHP 8.5.13 Docker run remains unverified.
 
 Automatic advisory retrieval, broader curated coverage, and dashboard-managed Docker execution remain open. See the [deployment and coverage notes](BOUNTY.md) for details.
+
+## Geographic lead validation
+
+See [search boundaries, evidence, and diagnostics](GEOGRAPHY.md) for strict location verification and partial website audits in Find leads.

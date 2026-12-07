@@ -1,5 +1,6 @@
 import express from "express";
-import { auditVerified, candidateKey, host, readBusinessAddresses, scopeFor, scopedEmail, verifyLocation } from "./geography.js";
+import { scopeFor, stateName } from "./geography.js";
+import { discoverLeads } from "./hunt.js";
 import { bountyRouter } from "./bounty.js";
 import cors from "cors";
 import { fileURLToPath } from "url";
@@ -152,7 +153,7 @@ function splitList(v, fallback) {
 const WHAT_SYNONYMS = {
   hair: ["hair salon", "hair stylist", "hairstylist", "beauty salon"],
   "hair salon": ["hair salon", "hair stylist", "hairstylist", "beauty salon"],
-  dentist: ["dentist", "dentistry", "dental clinic", "dental care", "orthodontist"],
+  dentist: ["dentist", "dental practice", "general dentistry", "family dentist", "cosmetic dentistry", "dental office"],
   mechanic: ["mechanic", "auto repair", "car repair shop", "auto mechanic"],
   "mechanic auto repair": ["auto repair", "mechanic", "car repair shop", "auto mechanic"],
   plumber: ["plumber", "plumbing", "plumbers", "emergency plumber"],
@@ -170,19 +171,10 @@ const WHAT_SYNONYMS = {
 };
 
 function queryVariants(what, city, state) {
-  const loc = city && state && state !== "*" ? `"${city}, ${state}"` : city ? `"${city}"` : "";
-  const key = String(what).trim().toLowerCase();
-  const seeds = WHAT_SYNONYMS[key] ? WHAT_SYNONYMS[key].slice(0, 6) : [what, `${what}s`];
-  const out = [];
-  for (const seed of seeds) {
-    if (loc) {
-      out.push(`${seed} in ${loc}`);
-      out.push(`${seed} ${loc}`);
-    } else {
-      out.push(seed);
-    }
-  }
-  return [...new Set(out)].slice(0, 10);
+  const key = what.trim().toLowerCase();
+  const seeds = WHAT_SYNONYMS[key]?.slice(0, 6) || [what, `${what}s`];
+  return [...new Set(seeds.map((term, index) =>
+    [term, city, index % 2 ? stateName(state) : state].filter(Boolean).join(" ")))];
 }
 
 app.post("/api/hunt", async (req, res) => {
@@ -204,124 +196,59 @@ app.post("/api/hunt", async (req, res) => {
     return res.status(400).json({ error: error.message });
   }
 
+  const supportedEngines = ["all", "auto", "bing", "duckduckgo", "google", "brave"];
+  if (!supportedEngines.includes(engine)) return res.status(400).json({ error: "Choose a supported search engine." });
+  const controller = new AbortController();
+  res.on("close", () => controller.abort());
+  const stream = req.body?.stream === true;
+  if (stream) {
+    res.type("application/x-ndjson");
+    res.set("Cache-Control", "no-store");
+    res.flushHeaders();
+  }
+  const event = message => {
+    if (stream && !res.destroyed) res.write(`${JSON.stringify(message)}\n`);
+  };
   try {
-    const maxCombos = 24;
+    const maxJobs = 24;
     const combos = [...new Map(whats.flatMap(term => scopes.map(scope => {
       const location = [scope.city, scope.state].filter(Boolean).join(", ");
       const query = `${term} in "${location}"`;
       return [query.toLowerCase(), { query, what: term, scope }];
     }))).values()];
-    const targetAudits = Math.max(1, Math.min(Math.floor(Number(count) || 20), 150));
-    const perCombo = Math.max(10, Math.min(60, Math.ceil(targetAudits * 3 / combos.length)));
-    const searchJobs = combos.length === 1 && combos[0].scope.city
-      ? queryVariants(combos[0].what, combos[0].scope.city, combos[0].scope.state)
-        .slice(0, 8).map(variant => ({ ...combos[0], variant }))
-      : combos.slice(0, maxCombos).map(combo => ({ ...combo, variant: combo.query }));
-    const searchErrors = [];
-    const discoveries = await runPool(searchJobs, 6, async job => {
-      try {
-        const search = await searchWeb(job.variant, { limit: perCombo, engines: [engine], strict: false, fast: true });
-        if (search.errors?.length) searchErrors.push({ query: job.variant, errors: search.errors });
-        return (search.results || []).map(result => ({ url: result.url, query: job.query, scope: job.scope }));
-      } catch (error) {
-        searchErrors.push({ query: job.variant, errors: [String(error.message || error).slice(0, 120)] });
-        return [];
-      }
+    const countLimit = Math.max(1, Math.min(Math.floor(Number(count) || 20), 500));
+    const jobs = combos.flatMap(combo => queryVariants(combo.what, combo.scope.city, combo.scope.state)
+      .slice(0, combos.length > 4 ? 1 : 6).map(variant => ({ ...combo, variant })));
+    const limitedJobs = jobs.slice(0, maxJobs);
+    const perProvider = Math.max(10, Math.min(60, Math.ceil(countLimit / limitedJobs.length)));
+    const result = await discoverLeads(limitedJobs, {
+      search: variant => searchWeb(variant, { limit: perProvider, engines: [engine], strict: false }),
+      count: countLimit,
+      signal: controller.signal,
+      progress: progress => event({ progress }),
     });
-
-    const all = discoveries.flat();
-    const candidates = new Map();
-    for (const candidate of all) {
-      try {
-        const key = candidateKey(candidate.url, candidate.scope);
-        if (!candidates.has(key)) candidates.set(key, candidate);
-      } catch {}
-    }
-    const evidence = new Map();
-    const verification = await runPool([...candidates.values()].slice(0, Math.min(150, targetAudits * 4)), 6,
-      async candidate => {
-        if (!evidence.has(candidate.url)) evidence.set(candidate.url, readBusinessAddresses(candidate.url).catch(() => []));
-        const addresses = await evidence.get(candidate.url);
-        return { ...candidate, location: await verifyLocation(addresses, candidate.scope) };
-      });
-
-    const selected = new Map();
-    for (const candidate of verification) {
-      if (candidate.location.status !== "Verified match") continue;
-      const domain = host(candidate.url);
-      if (!selected.has(domain)) selected.set(domain, candidate);
-    }
-    const audits = await runPool([...selected.values()].slice(0, targetAudits), 6, async candidate => {
-      const { audit } = await auditVerified(candidate, item => item.location,
-        url => auditWebsite(url, { timeoutMs: 5000, captureScreens: false }));
-      let sameHost = false;
-      try { sameHost = host(audit.finalUrl) === host(candidate.url); } catch {}
-      return { ...stripScreens(audit), sameHost, location: candidate.location, requestedLocation: candidate.scope,
-        query: candidate.query };
-    });
-    const rejected = { outside: 0, conflicting: 0, unverified: 0, hostChanged: 0 };
-    for (const { location } of verification) {
-      if (location.status === "Outside search area") rejected.outside++;
-      if (location.status === "Conflicting location") rejected.conflicting++;
-      if (location.status === "Unverified location") rejected.unverified++;
-    }
-    rejected.hostChanged = audits.filter(audit => !audit.sameHost && audit.finalUrl).length;
-
-    const leads = audits
-      .filter((a) => a.sameHost && a.statusCode !== null && a.statusCode < 500)
-      .map((a) => ({
-        id: a.finalUrl,
-        domain: a.domain,
-        url: a.finalUrl,
-        businessName: a.businessName,
-        title: a.title,
-        industry: a.industryGuess,
-        city: a.location.address.city,
-        state: a.location.address.state,
-        location: a.location,
-        requestedLocation: a.requestedLocation,
-        email: scopedEmail(a.email, a.finalUrl),
-        emailStatus: a.email && !scopedEmail(a.email, a.finalUrl) ? "Unverified email domain omitted" : "",
-        phone: a.phone,
-        hasContactPage: a.hasContactPage,
-        hasContactForm: a.hasContactForm,
-        popupDetected: a.popupDetected,
-        recommended: a.recommended,
-        score: a.score,
-        verdict: a.verdict,
-        cms: a.cms || "",
-        cmsVersion: a.cmsVersion || "",
-        hackRisk: a.hackRisk || { level: "n/a", factors: [], cms: "", cmsVersion: "" },
-        scores: a.scores,
-        issuesFoundCount: a.issuesFoundCount,
-        topIssues: [...a.findings].sort((x, y) => y.points - x.points).slice(0, 4).map((f) => f.message),
-        findings: a.findings.map((f) => ({ category: f.category, points: f.points, message: f.message })),
-        uiSummary: a.uiSummary,
-        pitchAngle: a.pitchAngle,
-        fixSuggestion: a.fixSuggestion,
-        recommendationReason: a.recommendationReason,
-        query: a.query,
-        checkedAt: a.checkedAt,
-      }))
-      .sort((x, y) => (x.score === null ? 1 : y.score === null ? -1 : x.score - y.score));
-
-    res.json({
+    if (controller.signal.aborted) return;
+    const { categories, ...details } = result;
+    const payload = {
       query: combos.length === 1 ? combos[0].query : `${combos.length} locations & business types`,
-      scopes,
-      probes: Math.min(combos.length, maxCombos),
-      truncated: combos.length > maxCombos || verification.length < candidates.size,
-      engine,
-      searched: all.length,
-      verified: selected.size,
-      rejected,
-      audited: audits.length,
-      leads,
-      failed: audits.filter((a) => a.statusCode === null || a.statusCode >= 500).map((a) => ({ url: a.url, reason: (a.recommendationReason || "").slice(0, 120) })),
-      searchErrors,
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+      scopes, probes: limitedJobs.length, truncated: jobs.length > maxJobs || categories.pending > 0,
+      engine, searched: categories.discovered, verified: categories.verified,
+      rejected: { outside: categories.outside, conflicting: categories.conflicting, unverified: categories.unverified },
+      audited: categories.completed + categories.partial + categories.failed,
+      failed: details.leads.filter(lead => lead.auditStatus === "Failed"),
+      categories, ...details,
+    };
+    if (stream) {
+      event({ result: payload });
+      res.end();
+    } else res.json(payload);
+  } catch (error) {
+    console.error("Rankr hunt failed", { name: error.name, code: error.code });
+    if (res.destroyed) return;
+    if (stream) {
+      event({ error: "Hunt failed internally. Check the backend log." });
+      res.end();
+    } else res.status(500).json({ error: "Hunt failed internally. Check the backend log." });
   }
 });
 
