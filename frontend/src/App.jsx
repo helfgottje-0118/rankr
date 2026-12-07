@@ -483,6 +483,9 @@ export default function App() {
           <button className={`tab ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")}>
             🔍 Audit a site
           </button>
+          <button className={`tab ${tab === "security" ? "active" : ""}`} onClick={() => setTab("security")}>
+            🛡️ Security research
+          </button>
         </nav>
         <span className="tagline">US-wide lead hunter · website scorecard 0–100</span>
       </header>
@@ -530,6 +533,8 @@ export default function App() {
             crmLoading={crmLoading}
           />
         )}
+
+        {tab === "security" && <SecurityPanel />}
       </main>
 
       {crmToast && (
@@ -1284,6 +1289,152 @@ function SecurityCard({ audit }) {
           </ul>
         </>
       )}
+    </div>
+  );
+}
+// ─────────────────────────── Security research dashboard ───────────────────────────
+const SEV_COLOR = { critical: "#a8071a", high: "#d4380d", medium: "#ad6800", low: "#389e0d", info: "#888" };
+const BAND_COLOR = { P1: "#a8071a", P2: "#d4380d", P3: "#ad6800", P4: "#1677ff", P5: "#888" };
+
+function Stat({ label, value, color }) {
+  return (
+    <div style={{ background: "#fff", border: "1px solid #e5e7eb", borderRadius: 10, padding: "14px 16px", minWidth: 120 }}>
+      <div style={{ fontSize: 26, fontWeight: 700, color: color || "#111" }}>{value}</div>
+      <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>{label}</div>
+    </div>
+  );
+}
+
+function SecurityPanel() {
+  const [dash, setDash] = useState(null);
+  const [findings, setFindings] = useState([]);
+  const [tools, setTools] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [report, setReport] = useState("");
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState({ severity: "", verified: false, new: false });
+  const [busy, setBusy] = useState("");
+
+  const load = async () => {
+    setLoading(true); setErr("");
+    try {
+      const qs = new URLSearchParams();
+      if (filter.severity) qs.set("severity", filter.severity);
+      if (filter.verified) qs.set("verified", "1");
+      if (filter.new) qs.set("new", "1");
+      const [d, f, t] = await Promise.all([
+        fetch("/api/security/dashboard").then((r) => r.json()),
+        fetch("/api/security/findings?" + qs).then((r) => r.json()),
+        fetch("/api/security/tools").then((r) => r.json()),
+      ]);
+      setDash(d); setFindings(f.findings || []); setTools(t);
+    } catch (e) { setErr("Could not reach the security engine. Is the backend running? " + e.message); }
+    setLoading(false);
+  };
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter.severity, filter.verified, filter.new]);
+
+  const openReport = async (id) => {
+    setSel(id); setReport("loading…");
+    try { setReport(await fetch(`/api/security/report/${id}?format=md`).then((r) => r.text())); }
+    catch (e) { setReport("error: " + e.message); }
+  };
+  const verify = async (id) => {
+    setBusy(id);
+    try { await fetch(`/api/security/verify/${id}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); await load(); if (sel === id) openReport(id); }
+    catch (e) { setErr(e.message); }
+    setBusy("");
+  };
+
+  if (loading && !dash) return <div className="panel"><p className="muted">Loading security dashboard…</p></div>;
+  if (err && !dash) return <div className="panel"><p style={{ color: "#b91c1c" }}>{err}</p><button className="btn" onClick={load}>Retry</button></div>;
+
+  const t = dash?.totals || {};
+  return (
+    <div className="panel" style={{ display: "grid", gap: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+        <h2 style={{ margin: 0 }}>🛡️ Security research</h2>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, color: "#6b7280" }}>
+          {tools && Object.entries(tools.tools || {}).map(([k, v]) => (
+            <span key={k} title={v || "not installed"} style={{ opacity: v ? 1 : 0.4 }}>{v ? "✓" : "–"} {k}</span>
+          ))}
+          <button className="btn" style={{ padding: "4px 10px" }} onClick={load}>↻ Refresh</button>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+        <Stat label="Total findings" value={t.findings ?? 0} />
+        <Stat label="Critical" value={t.critical ?? 0} color={SEV_COLOR.critical} />
+        <Stat label="Verified" value={t.verified ?? 0} color="#15803d" />
+        <Stat label="Potential new" value={t.potentialNew ?? 0} color={SEV_COLOR.high} />
+        <Stat label="Known CVEs" value={t.knownCve ?? 0} color="#1677ff" />
+        <Stat label="WordPress" value={t.wordpress ?? 0} />
+        <Stat label="In CISA KEV" value={dash?.cveIntelligence?.inKev ?? 0} color={SEV_COLOR.critical} />
+        <Stat label="False positives" value={t.falsePositives ?? 0} />
+        <Stat label="Duplicates" value={t.duplicates ?? 0} />
+      </div>
+
+      <div style={{ display: "flex", gap: 24, flexWrap: "wrap", fontSize: 13 }}>
+        <div>
+          <strong>Bug bounty workspace</strong>
+          <div className="muted">{dash?.bountyWorkspace?.programs ?? 0} programs ({dash?.bountyWorkspace?.authorized ?? 0} authorized) · {dash?.bountyWorkspace?.eligibleFindings ?? 0} eligible · {dash?.bountyWorkspace?.submissions ?? 0} submitted</div>
+        </div>
+        <div>
+          <strong>Priority bands</strong>
+          <div className="muted">{Object.entries(dash?.byBand || {}).map(([b, n]) => <span key={b} style={{ color: BAND_COLOR[b], marginRight: 10 }}>{b}: {n}</span>)}</div>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <select value={filter.severity} onChange={(e) => setFilter({ ...filter, severity: e.target.value })}>
+          <option value="">All severities</option>
+          {["critical", "high", "medium", "low"].map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <label style={{ fontSize: 13 }}><input type="checkbox" checked={filter.verified} onChange={(e) => setFilter({ ...filter, verified: e.target.checked })} /> verified only</label>
+        <label style={{ fontSize: 13 }}><input type="checkbox" checked={filter.new} onChange={(e) => setFilter({ ...filter, new: e.target.checked })} /> potential-new only</label>
+        <span className="muted" style={{ fontSize: 12 }}>run scans with the CLI: <code>rankr security scan ./project</code></span>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: sel ? "1fr 1fr" : "1fr", gap: 16 }}>
+        <div style={{ overflow: "auto", maxHeight: 560, border: "1px solid #e5e7eb", borderRadius: 10 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <thead><tr style={{ textAlign: "left", background: "#fafafa", position: "sticky", top: 0 }}>
+              <th style={{ padding: 8 }}>Score</th><th>Severity</th><th>Finding</th><th>Verify</th><th></th>
+            </tr></thead>
+            <tbody>
+              {findings.map((f) => (
+                <tr key={f.id} style={{ borderTop: "1px solid #f0f0f0", background: sel === f.id ? "#eff6ff" : "#fff" }}>
+                  <td style={{ padding: 8, fontWeight: 700 }}>{f.score?.score}<span style={{ color: BAND_COLOR[f.score?.band], fontSize: 11, marginLeft: 4 }}>{f.score?.band}</span></td>
+                  <td><span style={{ background: SEV_COLOR[f.severity], color: "#fff", borderRadius: 4, padding: "1px 6px", fontSize: 11 }}>{f.severity}</span></td>
+                  <td>
+                    <div style={{ fontWeight: 500 }}>{f.kind === "known-cve" && <span style={{ color: "#1677ff" }}>[CVE] </span>}{f.title}</div>
+                    <div className="muted" style={{ fontSize: 11 }}>{f.file}:{f.line} · {f.category} · {f.authRequired} · {(f.detectedBy || []).join("+")}</div>
+                  </td>
+                  <td style={{ fontSize: 11, color: f.verification?.status === "verified" ? "#15803d" : "#9ca3af" }}>
+                    {f.verification?.status === "verified" ? "✓ verified" : (f.verification?.status || "—")}
+                    {f.verification?.status !== "verified" && <div><button className="btn" style={{ padding: "2px 6px", fontSize: 11, marginTop: 2 }} disabled={busy === f.id} onClick={() => verify(f.id)}>{busy === f.id ? "…" : "verify"}</button></div>}
+                  </td>
+                  <td><button className="btn" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => openReport(f.id)}>report</button></td>
+                </tr>
+              ))}
+              {!findings.length && <tr><td colSpan={5} style={{ padding: 20, textAlign: "center", color: "#9ca3af" }}>No findings yet. Scan a project with <code>rankr security scan ./path</code>.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        {sel && (
+          <div style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 14, maxHeight: 560, overflow: "auto" }}>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <strong>Report · {sel}</strong>
+              <button className="btn" style={{ padding: "2px 8px" }} onClick={() => setSel(null)}>✕</button>
+            </div>
+            <pre style={{ whiteSpace: "pre-wrap", fontSize: 12, lineHeight: 1.5, marginTop: 10 }}>{report}</pre>
+          </div>
+        )}
+      </div>
+
+      <div style={{ fontSize: 12, color: "#6b7280" }}>
+        Recent research: {(dash?.researchHistory || []).slice(0, 5).map((s, i) => <span key={i} style={{ marginRight: 12 }}>{s.target} ({s.findings})</span>)}
+      </div>
     </div>
   );
 }
