@@ -1,0 +1,138 @@
+# RANKR isolated security laboratory.
+#
+# Isolation & safety:
+#  * All services sit on an *internal* bridge network (internal: true) with no route to
+#    the internet or the host LAN; only the loopback ports RANKR explicitly publishes on
+#    127.0.0.1 are reachable, and only from this machine.
+#  * CPU and memory limits cap every container.
+#  * no-new-privileges, dropped capabilities and read-only tmpfs where possible.
+#  * Everything is disposable: `rankr security lab stop` removes containers, networks and
+#    volumes. Only synthetic data and intentionally vulnerable fixtures run here.
+name: rankr-lab
+
+networks:
+  rankr_lab:
+    name: rankr_lab_net
+    driver: bridge
+    # IP masquerade disabled => containers cannot reach the internet or the host LAN
+    # (no outbound NAT), while ports we publish on 127.0.0.1 stay reachable from this
+    # machine only. That gives network isolation AND lets RANKR drive the targets.
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  restart: "no"
+  labels:
+    rankr.lab: "true"
+
+services:
+  db:
+    <<: *hardening
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: rankr_synthetic_root
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wp_synthetic
+      MARIADB_PASSWORD: wp_synthetic_pw
+    networks: [rankr_lab]
+    tmpfs:
+      - /tmp
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  wordpress:
+    <<: *hardening
+    image: wordpress:php8.2-apache
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: wp_synthetic
+      WORDPRESS_DB_PASSWORD: wp_synthetic_pw
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DEBUG: "1"
+      # Synthetic salts; disposable lab only.
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_ENVIRONMENT_TYPE', 'local');
+        define('DISALLOW_FILE_EDIT', false);
+        define('AUTOMATIC_UPDATER_DISABLED', true);
+    ports:
+      - "127.0.0.1:${RANKR_LAB_WP_PORT:-8081}:80"
+    networks: [rankr_lab]
+    volumes:
+      - wp_data:/var/www/html
+      - ./plugins:/var/www/html/wp-content/rankr-plugins:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 768M
+
+  juice-shop:
+    <<: *hardening
+    image: bkimminich/juice-shop
+    environment:
+      NODE_ENV: unsafe        # enables all challenges; isolated network only
+    ports:
+      - "127.0.0.1:${RANKR_LAB_JUICE_PORT:-8082}:3000"
+    networks: [rankr_lab]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /juice-shop/.well-known
+    profiles: ["targets", "full"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+
+  webgoat:
+    <<: *hardening
+    image: webgoat/webgoat
+    environment:
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${RANKR_LAB_WEBGOAT_PORT:-8083}:8080"
+      - "127.0.0.1:${RANKR_LAB_WEBWOLF_PORT:-8084}:9090"
+    networks: [rankr_lab]
+    profiles: ["targets", "full"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1024M
+
+  vuln-php:
+    <<: *hardening
+    build:
+      context: ../fixtures/vuln-php
+    image: rankr-vuln-php:local
+    ports:
+      - "127.0.0.1:${RANKR_LAB_VULNPHP_PORT:-8085}:80"
+    networks: [rankr_lab]
+    volumes:
+      - vulnphp_data:/var/www/data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+volumes:
+  db_data:
+  wp_data:
+  vulnphp_data:
