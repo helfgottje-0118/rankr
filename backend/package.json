@@ -10,6 +10,7 @@
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^4.21.0",
+    "php-parser": "^3.7.0",
     "playwright": "^1.63.0",
     "whois": "^2.16.2"
   }
