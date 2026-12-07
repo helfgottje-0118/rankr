@@ -238,6 +238,63 @@ tell a prospect honestly what they're exposed to.
 Don't use this to break into anything, and don't point the scanner at
 infrastructure you don't own or have permission to test.
 
-## Bug Bounty workspace
+## Rankr V4 Bug Bounty workspace
 
-See [installation, deployment, and coverage](BOUNTY.md) for the separate V3 manual research workspace.
+V4 adds advisory applicability review to the Bug Bounty tab. Each review records the software version and its provenance, the advisory prerequisites, missing evidence, and the target verification status. Markdown, HTML, and JSON finding reports include the investigation.
+
+### Start the workspace
+
+Use Node.js with npm and OpenSSL. Run these commands from the repository root in two terminals.
+
+**Terminal 1 · Backend**
+
+```sh
+cd backend
+npm ci
+export RANKR_BOUNTY_TOKEN="$(openssl rand -hex 32)"
+printf '%s\n' "$RANKR_BOUNTY_TOKEN"
+RANKR_BIND_HOST=127.0.0.1 RANKR_BOUNTY_ONLY=1 npm start
+```
+
+Keep the printed token private. Workspace-only mode serves the Bug Bounty API and health endpoint. If you also need the legacy audit and demo routes for trusted local use, omit `RANKR_BOUNTY_ONLY=1`.
+
+**Terminal 2 · Frontend**
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [localhost:5174](http://localhost:5174), select **Bug Bounty**, and enter the token.
+
+### Investigate a finding
+
+1. Record the program policy and its exact in-scope origins.
+2. Record a finding with its category, evidence, and CVE ID when available.
+3. Open the finding and select **Investigate vulnerability**.
+4. Enter the software product, version, and evidence source. Use **Header or public marker** for clues such as `X-Powered-By`. Use **Verified runtime inventory** for an attributed runtime record.
+5. Select **Check advisory applicability**, review the conclusion and missing evidence, then download the finding report in your preferred format.
+
+The current curated rule covers **CVE-2007-3205**. Verified PHP 8.5.13 inventory yields **Patched or mitigated** because PHP made the `parse_str` result argument mandatory in 8.0. Header-only evidence yields **Insufficient evidence**. Other categories use manual advisory and prerequisite review. [PHP manual](https://www.php.net/manual/en/function.parse-str.php) · [NVD advisory](https://nvd.nist.gov/vuln/detail/CVE-2007-3205)
+
+### Run the PHP Docker negative control
+
+Use Docker Engine with Compose V2 and review the fixture before starting it. From the repository root, run:
+
+```sh
+cd lab/php-negative-control
+docker pull php:8.5.13-cli
+docker compose build
+docker compose run --rm --no-deps php-negative-control
+```
+
+The test runs without container network access or published ports. A passing JSON record includes `"result":"pass"` and the observed PHP version. The result applies to the fixture runtime. Run `docker compose down --remove-orphans` from the lab directory to clean up remaining Compose resources. See the [lab README](lab/php-negative-control/README.md) for the host-PHP option and isolation details.
+
+### Run the applicability regressions
+
+From the repository root, run `cd backend && node --test test/investigation.mjs`. Run `npm test` from the same directory for the full backend suite, including the legacy browser test, which requires Playwright Chromium.
+
+The latest V4 checkpoint passed the frontend build and 13 of 14 backend tests. Chromium startup was blocked by the development sandbox. The negative control passed on host PHP 8.4.8. The PHP 8.5.13 Docker run remains unverified.
+
+Automatic advisory retrieval, broader curated coverage, and dashboard-managed Docker execution remain open. See the [deployment and coverage notes](BOUNTY.md) for details.
