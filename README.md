@@ -12,25 +12,42 @@ you — and Rankr finds them, proves it, and writes the email.
 
 ## Quick start
 
-Two servers, run them in separate terminals.
+If you are starting from your home directory, clone the V4 branch first. If
+you already have the V4 checkout, open a terminal in that checkout and skip
+the clone.
 
-```bash
-# 1. Backend (Express + Playwright) — port 3002
-cd backend
-npm install
-npx playwright install chromium   # required once, downloads the browser
-npm start
-
-# 2. Frontend (Vite + React) — port 5174
-cd frontend
-npm install
-npm run dev
+```sh
+git clone --branch feature/rankr-vulnerability-lab-v4 https://github.com/helfgottje-0118/rankr.git "$HOME/rankr-v4"
 ```
 
-Open http://localhost:5174. The Vite dev server proxies `/api` to
-`http://localhost:3002`, so there is nothing else to configure.
+Run each block in a separate terminal. The examples use the clone path above.
+If you cloned somewhere else, replace `"$HOME/rankr-v4"` with that path.
+Each block stops if the directory change or dependency installation fails.
 
-Build the frontend for production with `npm run build` (output in `dist/`).
+**Terminal 1 · Backend on port 3002**
+
+```sh
+cd "$HOME/rankr-v4/backend" &&
+  npm ci &&
+  npx playwright install chromium &&
+  RANKR_BIND_HOST=127.0.0.1 npm start
+```
+
+**Terminal 2 · Frontend on port 5174**
+
+```sh
+cd "$HOME/rankr-v4/frontend" &&
+  npm ci &&
+  npm run dev
+```
+
+Open [localhost:5174](http://localhost:5174). Vite proxies API requests to
+port 3002. For the token-protected Bug Bounty tab, use the
+[V4 workspace](#rankr-v4-bug-bounty-workspace) backend instructions in place
+of Terminal 1.
+
+Build the frontend from the `frontend/` directory with `npm run build`.
+The build is written to `frontend/dist/`.
 
 ### Requirements
 
@@ -244,29 +261,34 @@ V4 adds advisory applicability review to the Bug Bounty tab. Each review records
 
 ### Start the workspace
 
-Use Node.js with npm and OpenSSL. Run these commands from the repository root in two terminals.
-
-**Terminal 1 · Backend**
-
-```sh
-cd backend
-npm ci
-export RANKR_BOUNTY_TOKEN="$(openssl rand -hex 32)"
-printf '%s\n' "$RANKR_BOUNTY_TOKEN"
-RANKR_BIND_HOST=127.0.0.1 RANKR_BOUNTY_ONLY=1 npm start
-```
-
-Keep the printed token private. Workspace-only mode serves the Bug Bounty API and health endpoint. If you also need the legacy audit and demo routes for trusted local use, omit `RANKR_BOUNTY_ONLY=1`.
-
-**Terminal 2 · Frontend**
+Use the same checkout path as in [Quick start](#quick-start). This backend
+block replaces Terminal 1. Use the Quick start frontend block for Terminal 2.
 
 ```sh
-cd frontend
-npm ci
-npm run dev
+cd "$HOME/rankr-v4/backend" &&
+  npm ci &&
+  export RANKR_BOUNTY_TOKEN="$(openssl rand -hex 32)" &&
+  printf '%s\n' "$RANKR_BOUNTY_TOKEN" &&
+  RANKR_BIND_HOST=127.0.0.1 RANKR_BOUNTY_ONLY=1 npm start
 ```
 
-Open [localhost:5174](http://localhost:5174), select **Bug Bounty**, and enter the token.
+Keep the printed token private. Workspace-only mode serves the Bug Bounty API
+and health endpoint and does not require the Chromium browser.
+
+To use the Bug Bounty workspace and the legacy routes in the same trusted
+local session, use the following backend block instead.
+
+```sh
+cd "$HOME/rankr-v4/backend" &&
+  npm ci &&
+  npx playwright install chromium &&
+  export RANKR_BOUNTY_TOKEN="$(openssl rand -hex 32)" &&
+  printf '%s\n' "$RANKR_BOUNTY_TOKEN" &&
+  RANKR_BIND_HOST=127.0.0.1 npm start
+```
+
+Open [localhost:5174](http://localhost:5174), select **Bug Bounty**, and enter
+the token.
 
 ### Investigate a finding
 
